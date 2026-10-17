@@ -1,0 +1,96 @@
+# AGENTS.md
+
+Guía para agentes de IA y colaboradores de este proyecto. Léela antes de tocar código.
+
+## Proyecto
+Backend **API REST** (`backend-nest`), parte de `web6.0`.
+
+## Stack (decidido, no cambiar sin consultar)
+- **Gestor de paquetes**: pnpm (nunca npm ni yarn)
+- **Framework**: NestJS con TypeScript en modo estricto
+- **Base de datos**: PostgreSQL en Neon (serverless), con rama separada para desarrollo
+- **ORM**: Prisma
+- **Caché / sesiones**: Redis (ioredis)
+- **Contenedores**: Docker + Docker Compose
+- **Auth**: JWT (access 15m + refresh 7d con rotación), Passport, Argon2
+- **Docs**: Swagger en `/docs` (solo fuera de producción)
+- **Logs**: nestjs-pino
+- **Tests**: Jest + Supertest
+- **Calidad**: ESLint + Prettier + Husky + lint-staged
+- **Runtime**: Node 22+
+
+## Estructura
+```
+src/
+  common/{guards,decorators,filters,interceptors}
+  config/
+  modules/
+    auth/
+    users/
+  prisma/
+  redis/
+prisma/        # schema.prisma y migraciones
+test/          # e2e
+```
+- Cada funcionalidad nueva va en su propio módulo dentro de `src/modules/`.
+- Usar el Nest CLI (`nest g ...`) para generar módulos, controladores y servicios.
+- Lógica de negocio en services; los controllers solo reciben, validan y delegan.
+
+## Comandos
+```bash
+pnpm install              # instalar dependencias
+docker compose up -d      # levantar Redis
+pnpm start:dev            # desarrollo con hot reload
+pnpm build                # compilar
+pnpm test                 # tests unitarios
+pnpm test:e2e             # tests e2e
+pnpm lint                 # lint
+pnpm exec prisma migrate dev --name <nombre>   # nueva migración
+pnpm exec prisma generate                      # regenerar cliente
+```
+
+## Seguridad (obligatorio)
+- Nunca commitear secretos. `.env` va en `.gitignore`; mantener `.env.example` sin valores reales.
+- Validar variables de entorno al arrancar (`@nestjs/config`); fallar si falta alguna.
+- `helmet`, CORS restringido por `CORS_ORIGIN` y rate limiting (`@nestjs/throttler`) siempre activos.
+- `ValidationPipe` global con `whitelist`, `forbidNonWhitelisted` y `transform`.
+- Contraseñas con **Argon2**; jamás guardarlas ni loguearlas en texto plano.
+- **Access token**: header `Authorization: Bearer`, vida de 15 minutos.
+- **Refresh token**: cookie `httpOnly` + `secure` + `sameSite`, guardado **hasheado** en BD, **rotado en cada uso** y revocable.
+- Autorización por roles (RBAC) con guards. Todas las rutas son privadas por defecto; las públicas se marcan con `@Public()`.
+- No exponer `passwordHash`, `tokenHash` ni datos internos en las respuestas (usar DTOs de salida).
+- No loguear tokens, cookies ni contraseñas.
+
+## Convenciones de código
+- TypeScript estricto: prohibido `any` salvo justificación en comentario.
+- DTOs con `class-validator` para toda entrada; documentarlos con decoradores de Swagger.
+- Nombres de archivos en kebab-case (`create-user.dto.ts`); clases en PascalCase.
+- Código y comentarios técnicos en inglés; mensajes de commit en inglés.
+- Preferir funciones pequeñas y con una sola responsabilidad.
+- Manejar errores con excepciones de Nest (`NotFoundException`, etc.) y un filtro global.
+
+## Base de datos
+- Todo cambio de esquema pasa por una migración de Prisma; nunca editar la BD a mano.
+- Usar `DATABASE_URL` (pooled, host con `-pooler`) en runtime y `DIRECT_URL` (directa, sin `-pooler`) para migraciones.
+- Las URLs deben incluir `sslmode=require`.
+- Nunca ejecutar `migrate dev` ni `migrate reset` contra la rama de producción.
+- No hay Postgres local en Docker; `docker compose` solo levanta Redis.
+- Modelos base: `User` (id, email único, passwordHash, role, createdAt, updatedAt) y `RefreshToken` (id, userId, tokenHash, expiresAt, revokedAt, createdAt).
+- Nunca ejecutar `prisma migrate reset` ni borrar volúmenes de Docker sin confirmación.
+
+## Git
+- Commits pequeños con formato convencional: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
+- Un commit por cambio lógico.
+- No reescribir el historial ni hacer `push --force`.
+- No ejecutar `git init` (el repo ya existe).
+
+## Tests
+- Toda funcionalidad nueva incluye tests unitarios; los endpoints críticos (auth) incluyen e2e.
+- Antes de dar una tarea por terminada deben pasar: `pnpm lint`, `pnpm build` y `pnpm test`.
+
+## Reglas para el agente
+- Lee este archivo al empezar cada sesión.
+- No borres ni sobrescribas archivos existentes sin avisar.
+- No instales dependencias fuera de las listadas sin explicar por qué.
+- Ante una decisión ambigua, elige la opción más segura y explícala al final.
+- Al terminar una tarea, informa qué comandos ejecutaste y cuáles pasaron o fallaron.

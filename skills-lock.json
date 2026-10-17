@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "skills": {
+    "docker-build-strategies": {
+      "source": "docker/skills",
+      "sourceType": "github",
+      "skillPath": "skills/docker-build-strategies/SKILL.md",
+      "computedHash": "e6a297d613873cf74b030655ee8405ca4434980cfb0dfd412ac5aa4e213d3d5c"
+    },
+    "neon-postgres": {
+      "source": "neondatabase/agent-skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "d1bac4ef5df933e477b8660ee91902f89fcc27a25a45c6c9850925d20c72f452"
+    },
+    "nestjs-best-practices": {
+      "source": "kadajett/agent-nestjs-skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "733132088381b9a8fa587c4e81ff14d823cd13f76cbc2162b56a617803836d89"
+    },
+    "nestjs-security": {
+      "source": "HoangNguyen0403/agent-skills-standard",
+      "sourceType": "github",
+      "skillPath": "skills/nestjs/nestjs-security/SKILL.md",
+      "computedHash": "c0f13e39bc954d38c4c9a197d239f2da26caddcc2e151d317d8849201a953e0d"
+    },
+    "nestjs-testing-skill": {
+      "source": "AgentiveCity/SkillFactory",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/nestjs-testing-skill/SKILL.md",
+      "computedHash": "6315da204170feee775b2caf79d6cf450ba9e70242f8a24300b1a1b0505ee507"
+    },
+    "nodejs-backend-patterns": {
+      "source": "wshobson/agents",
+      "sourceType": "autoskills-registry",
+      "computedHash": "ec099fc7d7ece12e8a89c24b12eff36f27dd243db15c5a70f3df8406ec9c738e"
+    },
+    "nodejs-best-practices": {
+      "source": "sickn33/antigravity-awesome-skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "2c543ab51c9c4093c8a94aa615f39ca55d93835816aeeaa5bbd89261d85c584c"
+    },
+    "prisma-cli": {
+      "source": "prisma/skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "251460308049626fd8561fad649354ecdfbef71f9f243fd7705c3e61cb7878f2"
+    },
+    "prisma-client-api": {
+      "source": "prisma/skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "e4a709bc916691bcaa1ad6bac6d00cd388c2093857c065a699a0d046f237311d"
+    },
+    "prisma-database-setup": {
+      "source": "prisma/skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "d5de5d8c2750b1078caaddaacac147aba3f54f4d5653c0a543904c7a1820fc77"
+    },
+    "prisma-postgres": {
+      "source": "prisma/skills",
+      "sourceType": "autoskills-registry",
+      "computedHash": "bb2725342147ce5251a4e618118700e224cd5e5472b6e85bb1f12918f6a985f0"
+    },
+    "security-best-practices": {
+      "source": "openai/skills",
+      "sourceType": "github",
+      "skillPath": "skills/.curated/security-best-practices/SKILL.md",
+      "computedHash": "c27616fb4e27999605b90b261dc729784420c8d77bd1a98748384ffaa5b35704"
+    },
+    "typescript-advanced-types": {
+      "source": "wshobson/agents",
+      "sourceType": "autoskills-registry",
+      "computedHash": "cb5d18bc19191b388cc49c15ff98dcbc714fa343373d078be00833e8a18ef291"
+    }
+  }
+}
