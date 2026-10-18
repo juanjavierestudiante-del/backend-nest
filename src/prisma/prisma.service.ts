@@ -1,15 +1,22 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaNeon } from '@prisma/adapter-neon';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
+  private readonly logQueries: boolean;
 
   constructor(config: ConfigService) {
     const url = config.get<string>('DATABASE_URL');
     if (!url) throw new Error('DATABASE_URL is not set');
+
+    // Query logging is on outside production, or when explicitly requested via
+    // PRISMA_LOG_QUERIES=true (handy to profile a production-like boot).
+    const logQueries =
+      config.get<string>('NODE_ENV') !== 'production' ||
+      config.get<string>('PRISMA_LOG_QUERIES') === 'true';
 
     // Neon via @prisma/adapter-neon. It builds its own WebSocket pool from the
     // config. connectionTimeoutMillis is generous so cold starts (Neon
@@ -21,10 +28,28 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       max: 5,
     });
 
-    super({ adapter });
+    super({
+      adapter,
+      log: logQueries
+        ? [{ emit: 'event', level: 'query' }, 'warn', 'error']
+        : ['warn', 'error'],
+    });
+
+    this.logQueries = logQueries;
   }
 
   async onModuleInit(): Promise<void> {
+    if (this.logQueries) {
+      // The generated PrismaClient widens $on to `never` when `log` is a runtime
+      // value instead of a literal, so narrow it back to the query event shape.
+      const onQuery = this.$on as unknown as (
+        event: 'query',
+        callback: (event: Prisma.QueryEvent) => void,
+      ) => unknown;
+      onQuery.call(this, 'query', (event) => {
+        this.logger.debug(`${event.duration}ms ${event.query}`);
+      });
+    }
     await this.connectWithRetry();
   }
 
