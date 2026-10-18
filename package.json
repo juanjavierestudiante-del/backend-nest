@@ -70,9 +70,6 @@
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.0"
   },
-  "prisma": {
-    "seed": "ts-node prisma/seed.ts"
-  },
   "lint-staged": {
     "*.{ts,js}": "eslint --fix",
     "*.{ts,js,json,md}": "prettier --write"

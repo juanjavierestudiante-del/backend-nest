@@ -89,6 +89,8 @@ pnpm exec prisma generate                      # regenerar cliente
 
 ## Pendientes
 - **Job de limpieza de refresh tokens expirados**: añadir una tarea programada que borre (o marque) filas de `RefreshToken` con `expiresAt` en el pasado y `revokedAt` no nulo, para evitar crecimiento indefinido de la tabla.
+- **Endpoint de cambio de contraseña**: exponer `POST /auth/password` (autenticado) que verifique la contraseña actual, aplique Argon2 a la nueva y revoque todos los refresh tokens del usuario.
+- **Probar la cookie `SameSite=None` en Safari antes de lanzar**: validar el flujo de refresh en Safari/iOS cuando frontend y backend están en dominios separados (`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true`); Safari puede bloquear cookies httpOnly cross-site.
 
 ## Git
 - Commits pequeños con formato convencional: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
