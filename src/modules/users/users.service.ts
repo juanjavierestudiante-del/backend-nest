@@ -6,15 +6,21 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async findById(id: number) {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      select: { id: true, email: true, role: true, createdAt: true, updatedAt: true },
+    const usuario = await this.prisma.usuario.findUnique({
+      where: { id_usuario: id },
+      select: {
+        id_usuario: true,
+        email: true,
+        rol: true,
+        fechaRegistro: true,
+        fechaActualizacion: true,
+      },
     });
-    if (!user) throw new NotFoundException('User not found');
-    return user;
+    if (!usuario) throw new NotFoundException('Usuario not found');
+    return usuario;
   }
 
   async findByEmail(email: string) {
-    return this.prisma.user.findUnique({ where: { email } });
+    return this.prisma.usuario.findUnique({ where: { email } });
   }
 }

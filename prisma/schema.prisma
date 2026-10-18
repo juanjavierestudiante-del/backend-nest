@@ -1,3 +1,64 @@
+// ============================================
+// PRISMA SCHEMA - Trinity Party (modelo final)
+// ============================================
+//
+// REGLAS QUE PRISMA NO PUEDE EXPRESAR (van en un SQL de migracion aparte):
+//
+// UNICIDADES PARCIALES
+//  1. categoria: nombre unico bajo el mismo padre (incluye padre NULL = raiz).
+//  2. presentacion: una sola principal activa por producto.
+//  3. producto_variante: si el producto no tiene atributo principal, solo 1 variante.
+//
+// CHECK
+//  4. presentacion: unidades_referencia > 0, salto > 0, minimo > 0, minimo % salto = 0.
+//  5. producto_atributo: solo UNA de valor_texto / valor_numero / valor_booleano llena,
+//     y debe coincidir con atributo.tipo.
+//  6. producto_variante.id_valor: NOT NULL si el producto tiene atributo principal,
+//     NULL si no lo tiene. El valor debe pertenecer al atributo principal del producto.
+//  7. precio_presentacion.precio_unitario > 0. inventario.stock_actual >= 0.
+//  8. movimiento_inventario: cantidad <> 0; motivo obligatorio en Merma, Ajuste y Conteo.
+//
+// FK DIFERIDA
+//  9. producto.id_lista_principal -> lista_precio (referencia circular; DEFERRABLE
+//     INITIALLY DEFERRED, se crean ambos en una sola transaccion).
+//
+// TRIGGERS
+// 10. SKU automatico en producto_variante (BEFORE INSERT): formato GLO-0009-0001 basado
+//     en ids. Rechaza SKU escrito a mano (la app envia "" por defecto).
+// 11. Al crear producto: crear lista "Principal" y apuntar el producto a ella.
+//     Si el producto NO tiene atributo principal: crear la variante unica (lista = Principal).
+// 12. Al crear variante: crear su inventario en 0.
+// 13. Inmutabilidad: id_atributo_principal de producto no se puede modificar nunca.
+// 14. Inmutabilidad: movimiento_inventario no admite UPDATE ni DELETE. SKU no se edita.
+// 15. Coherencia: lista, presentacion y variante de un mismo registro pertenecen al mismo
+//     producto. producto.id_lista_principal apunta a una lista de ese producto.
+// 16. La lista principal no se puede desactivar. Debe tener precio para TODA presentacion
+//     activa del producto. Las secundarias, un subconjunto.
+// 17. Cascada de DESACTIVACION hacia abajo: categoria -> subcategorias -> productos ->
+//     variantes, listas, presentaciones, precios y producto_atributo.
+//     Un hijo no puede estar Activo si su padre esta Inactivo.
+//     Desactivar presentacion => desactivar sus precios.
+// 18. Producto pasa a Activo solo si tiene al menos una presentacion activa con precio
+//     en la lista principal.
+// 19. Productos solo cuelgan de categorias hoja. Una categoria con productos no admite hijas.
+// 20. Confirmar pedido (en una transaccion): validar minimo, salto, lista y stock TOTAL por
+//     variante, crear movimientos Venta ligados a cada linea, actualizar inventario.
+//     Cancelar CONFIRMADO: movimientos ReversionCancelacion. ENTREGADO no se cancela.
+// 21. pedido.total = suma de pedido_detalle.total_linea.
+// 22. Variante inactiva: solo admite movimientos Ajuste y Merma.
+//
+// REGLAS DE NEGOCIO (para la aplicacion)
+//  - Nada se borra: solo se desactiva. Unica excepcion: lineas de carrito.
+//  - Todo se mide en UNIDADES FISICAS (stock, cantidad, salto, minimo).
+//  - Precio guardado por unidad fisica (4 decimales).
+//    total_linea = cantidad x precio_unitario, redondeado HACIA ARRIBA al multiplo
+//    de 0.10 Bs, una sola vez por linea.
+//  - El sistema NO optimiza ni sugiere combinaciones: cobra lo que el cliente armo.
+//  - Sin reserva de stock: el stock se descuenta al CONFIRMAR el pedido.
+//  - Falta de fila en precio_presentacion de una lista = "No disponible para este color".
+//  - Pantalla: seccion de colores por lista (la principal sin titulo), orden por
+//    lista_precio.orden, pestañas = presentaciones del producto.
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -7,35 +68,586 @@ datasource db {
   // url/directUrl come from prisma.config.ts (Prisma 7) so migrations use DIRECT_URL.
 }
 
-enum Role {
+// ============================================
+// ENUMS
+// ============================================
+enum ProveedorAuth {
+  LOCAL
+  GOOGLE
+}
+
+enum RolUsuario {
   ADMIN
-  EMPLOYEE
-  CUSTOMER
+  EMPLEADO
+  CLIENTE
 }
 
-model User {
-  id           Int      @id @default(autoincrement())
-  email        String   @unique
-  passwordHash String
-  role         Role     @default(CUSTOMER)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  refreshTokens RefreshToken[]
-
-  @@map("users")
+enum EstadoGenerico {
+  Activo
+  Inactivo
 }
 
+enum EstadoProducto {
+  Borrador
+  Activo
+  Inactivo
+  Descontinuado
+}
+
+enum TipoAtributo {
+  TEXTO
+  NUMERO
+  BOOLEANO
+}
+
+enum TipoVisualizacionAtributo {
+  text
+  color
+  image
+}
+
+enum TipoMovimiento {
+  IngresoInicial
+  Compra
+  Venta
+  ReversionCancelacion
+  Merma
+  Ajuste
+  Conteo
+}
+
+enum EstadoPedido {
+  PENDIENTE
+  CONFIRMADO
+  ENTREGADO
+  CANCELADO
+}
+
+enum MetodoEntrega {
+  PUNTO_ENTREGA
+  RECOJO_TIENDA
+  DELIVERY
+}
+
+enum TipoPuntoEntrega {
+  PUNTO_ENTREGA
+  RECOJO_TIENDA
+}
+
+// ============================================
+// USUARIO / AUTH
+// ============================================
+model Usuario {
+  id_usuario         Int            @id @default(autoincrement())
+  nombre             String         @db.VarChar(150)
+  apellido           String?        @db.VarChar(150)
+  email              String         @unique @db.VarChar(150)
+  telefono           String?        @unique @db.VarChar(20)
+  password           String?        @db.VarChar(255)
+  avatarUrl          String?        @map("avatar_url") @db.VarChar(500)
+  rol                RolUsuario     @default(CLIENTE)
+  estado             EstadoGenerico @default(Activo)
+  emailVerificado    Boolean        @default(false) @map("email_verificado")
+  telefonoVerificado Boolean        @default(false) @map("telefono_verificado")
+  fechaRegistro      DateTime       @default(now()) @map("fecha_registro")
+  fechaActualizacion DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  cuentasAuth           AuthAccount[]
+  movimientosInventario MovimientoInventario[]
+  carrito               Carrito?
+  pedidos               Pedido[]               @relation("PedidoCliente")
+  pedidosConfirmados    Pedido[]               @relation("PedidoConfirmadoPor")
+  productosDesactivados Producto[]             @relation("ProductoDesactivadoPor")
+  refreshTokens         RefreshToken[]
+
+  @@map("usuario")
+}
+
+model AuthAccount {
+  idAuthAccount  Int           @id @default(autoincrement()) @map("id_auth_account")
+  idUsuario      Int           @map("id_usuario")
+  provider       ProveedorAuth
+  providerUserId String        @map("provider_user_id") @db.VarChar(255)
+  fechaCreacion  DateTime      @default(now()) @map("fecha_creacion")
+
+  usuario Usuario @relation(fields: [idUsuario], references: [id_usuario], onDelete: Restrict)
+
+  @@unique([provider, providerUserId])
+  @@index([idUsuario])
+  @@map("auth_account")
+}
+
+// ============================================
+// CATEGORIA (arbol recursivo)
+// Unicidad de nombre bajo el mismo padre: SQL parcial.
+// ============================================
+model Categoria {
+  idCategoria      Int            @id @default(autoincrement()) @map("id_categoria")
+  idCategoriaPadre Int?           @map("id_categoria_padre")
+  nombre           String         @db.VarChar(100)
+  slug             String         @unique @db.VarChar(150)
+  descripcion      String?        @db.Text
+  imagenPublicId   String?        @map("imagen_public_id") @db.VarChar(255)
+  imagenUrl        String?        @map("imagen_url") @db.VarChar(500)
+  orden            Int            @default(0)
+  estado           EstadoGenerico @default(Activo)
+
+  categoriaPadre Categoria?  @relation("CategoriaPadre", fields: [idCategoriaPadre], references: [idCategoria], onDelete: Restrict)
+  subcategorias  Categoria[] @relation("CategoriaPadre")
+  productos      Producto[]
+
+  @@index([idCategoriaPadre])
+  @@map("categoria")
+}
+
+// ============================================
+// MARCA
+// ============================================
+model Marca {
+  idMarca Int            @id @default(autoincrement()) @map("id_marca")
+  nombre  String         @unique @db.VarChar(100)
+  estado  EstadoGenerico @default(Activo)
+
+  variantes ProductoVariante[]
+
+  @@map("marca")
+}
+
+// ============================================
+// ATRIBUTO (catalogo compartido)
+// Sirve como atributo principal de un producto o como secundario.
+// Si tipo = NUMERO, "unidad" define la unidad fija (cm, pulgadas, g).
+// Para tamaños en distintas unidades: dos atributos distintos.
+// ============================================
+model Atributo {
+  idAtributo        Int                       @id @default(autoincrement()) @map("id_atributo")
+  nombre            String                    @unique @db.VarChar(100)
+  tipo              TipoAtributo              @default(TEXTO)
+  unidad            String?                   @db.VarChar(20)
+  tipoVisualizacion TipoVisualizacionAtributo @default(text) @map("tipo_visualizacion")
+  estado            EstadoGenerico            @default(Activo)
+
+  valores                ValorAtributo[]
+  productosComoPrincipal Producto[]         @relation("AtributoPrincipalProducto")
+  productoAtributos      ProductoAtributo[]
+
+  @@map("atributo")
+}
+
+// Catalogo de valores del atributo principal (rojo, verde, Spiderman).
+// Se crean al vuelo al cargar la variante. visualValue: codigo de color o URL de imagen.
+model ValorAtributo {
+  idValor     Int            @id @default(autoincrement()) @map("id_valor")
+  idAtributo  Int            @map("id_atributo")
+  valor       String         @db.VarChar(100)
+  visualValue String?        @map("visual_value") @db.VarChar(255)
+  estado      EstadoGenerico @default(Activo)
+
+  atributo  Atributo           @relation(fields: [idAtributo], references: [idAtributo], onDelete: Restrict)
+  variantes ProductoVariante[]
+
+  @@unique([idAtributo, valor])
+  @@map("valor_atributo")
+}
+
+// ============================================
+// PRODUCTO
+// idAtributoPrincipal: opcional, INMUTABLE desde la creacion (trigger).
+//   NULL => producto sin variantes: se crea 1 variante unica sola.
+// idListaPrincipal: apunta a la lista "Principal" (FK diferida en SQL).
+// ============================================
+model Producto {
+  idProducto             Int            @id @default(autoincrement()) @map("id_producto")
+  idCategoria            Int            @map("id_categoria")
+  idAtributoPrincipal    Int?           @map("id_atributo_principal")
+  idListaPrincipal       Int?           @unique @map("id_lista_principal")
+  nombre                 String         @db.VarChar(150)
+  slug                   String         @unique @db.VarChar(180)
+  descripcionCorta       String?        @map("descripcion_corta") @db.VarChar(255)
+  descripcion            String?        @db.Text
+  destacado              Boolean        @default(false)
+  rating                 Decimal?       @db.Decimal(2, 1)
+  metaTitulo             String?        @map("meta_titulo") @db.VarChar(160)
+  metaDescripcion        String?        @map("meta_descripcion") @db.VarChar(255)
+  estado                 EstadoProducto @default(Borrador)
+  motivoDesactivacion    String?        @map("motivo_desactivacion") @db.VarChar(255)
+  idUsuarioDesactivo     Int?           @map("id_usuario_desactivo")
+  fechaDesactivacion     DateTime?      @map("fecha_desactivacion")
+  fechaRegistro          DateTime       @default(now()) @map("fecha_registro")
+  fechaActualizacion     DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
+  fechaPublicacion       DateTime?      @map("fecha_publicacion")
+
+  categoria         Categoria          @relation(fields: [idCategoria], references: [idCategoria], onDelete: Restrict)
+  atributoPrincipal Atributo?          @relation("AtributoPrincipalProducto", fields: [idAtributoPrincipal], references: [idAtributo], onDelete: Restrict)
+  listaPrincipal    ListaPrecio?       @relation("ListaPrincipalProducto", fields: [idListaPrincipal], references: [idListaPrecio], onDelete: Restrict)
+  usuarioDesactivo  Usuario?           @relation("ProductoDesactivadoPor", fields: [idUsuarioDesactivo], references: [id_usuario], onDelete: Restrict)
+  listasPrecio      ListaPrecio[]      @relation("ProductoListas")
+  presentaciones    Presentacion[]
+  variantes         ProductoVariante[]
+  atributos         ProductoAtributo[]
+  imagenes          ImagenProducto[]
+
+  @@index([idCategoria])
+  @@index([idAtributoPrincipal])
+  @@map("producto")
+}
+
+// ============================================
+// PRODUCTO_ATRIBUTO (atributos secundarios, N:N con valor tipado)
+// Solo UNA columna de valor llena, segun atributo.tipo (CHECK en SQL).
+// ============================================
+model ProductoAtributo {
+  idProducto    Int            @map("id_producto")
+  idAtributo    Int            @map("id_atributo")
+  valorTexto    String?        @map("valor_texto") @db.VarChar(255)
+  valorNumero   Decimal?       @map("valor_numero") @db.Decimal(12, 4)
+  valorBooleano Boolean?       @map("valor_booleano")
+  orden         Int            @default(0)
+  estado        EstadoGenerico @default(Activo)
+
+  producto Producto @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict)
+  atributo Atributo @relation(fields: [idAtributo], references: [idAtributo], onDelete: Restrict)
+
+  @@id([idProducto, idAtributo])
+  @@index([idAtributo])
+  @@map("producto_atributo")
+}
+
+// ============================================
+// IMAGENES (Cloudinary)
+// ============================================
+model ImagenProducto {
+  idImagen    Int            @id @default(autoincrement()) @map("id_imagen")
+  idProducto  Int            @map("id_producto")
+  publicId    String         @map("public_id") @db.VarChar(255)
+  url         String         @db.VarChar(500)
+  principal   Boolean        @default(false)
+  ordenImagen Int            @default(1) @map("orden_imagen")
+  estado      EstadoGenerico @default(Activo)
+
+  producto Producto @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict)
+
+  @@index([idProducto])
+  @@map("imagen_producto")
+}
+
+model ImagenVariante {
+  idImagen    Int            @id @default(autoincrement()) @map("id_imagen")
+  idVariante  Int            @map("id_variante")
+  publicId    String         @map("public_id") @db.VarChar(255)
+  url         String         @db.VarChar(500)
+  principal   Boolean        @default(false)
+  ordenImagen Int            @default(1) @map("orden_imagen")
+  estado      EstadoGenerico @default(Activo)
+
+  variante ProductoVariante @relation(fields: [idVariante], references: [idVariante], onDelete: Restrict)
+
+  @@index([idVariante])
+  @@map("imagen_variante")
+}
+
+// ============================================
+// PRESENTACION (definida una vez por producto)
+// Todo en UNIDADES FISICAS. minimo multiplo de salto (CHECK en SQL).
+// unidadesReferencia: solo para mostrar el total (docena = 12).
+// Una sola principal activa por producto (unicidad parcial en SQL).
+// ============================================
+model Presentacion {
+  idPresentacion     Int            @id @default(autoincrement()) @map("id_presentacion")
+  idProducto         Int            @map("id_producto")
+  nombre             String         @db.VarChar(100)
+  unidadesReferencia Int            @map("unidades_referencia")
+  salto              Int
+  minimo             Int
+  principal          Boolean        @default(false)
+  orden              Int            @default(0)
+  estado             EstadoGenerico @default(Activo)
+  fechaCreacion      DateTime       @default(now()) @map("fecha_creacion")
+  fechaActualizacion DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  producto       Producto             @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict)
+  precios        PrecioPresentacion[]
+  carritoItems   CarritoDetalle[]
+  pedidoItems    PedidoDetalle[]
+
+  @@unique([idProducto, nombre])
+  @@index([idProducto, estado, orden])
+  @@map("presentacion")
+}
+
+// ============================================
+// LISTA_PRECIO (pertenece al producto)
+// La "Principal" la crea un trigger y el producto apunta a ella.
+// El titulo de la seccion en pantalla es el nombre (la principal va sin titulo).
+// ============================================
+model ListaPrecio {
+  idListaPrecio      Int            @id @default(autoincrement()) @map("id_lista_precio")
+  idProducto         Int            @map("id_producto")
+  nombre             String         @db.VarChar(100)
+  orden              Int            @default(0)
+  estado             EstadoGenerico @default(Activo)
+  fechaCreacion      DateTime       @default(now()) @map("fecha_creacion")
+  fechaActualizacion DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  producto          Producto             @relation("ProductoListas", fields: [idProducto], references: [idProducto], onDelete: Restrict)
+  productoPrincipal Producto?            @relation("ListaPrincipalProducto")
+  precios           PrecioPresentacion[]
+  variantes         ProductoVariante[]
+  pedidoItems       PedidoDetalle[]
+
+  @@unique([idProducto, nombre])
+  @@index([idProducto, estado, orden])
+  @@map("lista_precio")
+}
+
+// ============================================
+// PRECIO_PRESENTACION (lista + presentacion + precio por unidad fisica)
+// Sin fila = "No disponible" en esa lista. Nunca guardar precio 0.
+// Lista principal: precio para TODA presentacion activa. Secundarias: subconjunto.
+// ============================================
+model PrecioPresentacion {
+  idPrecio       Int            @id @default(autoincrement()) @map("id_precio")
+  idListaPrecio  Int            @map("id_lista_precio")
+  idPresentacion Int            @map("id_presentacion")
+  precioUnitario Decimal        @map("precio_unitario") @db.Decimal(12, 4)
+  estado         EstadoGenerico @default(Activo)
+
+  listaPrecio  ListaPrecio  @relation(fields: [idListaPrecio], references: [idListaPrecio], onDelete: Restrict)
+  presentacion Presentacion @relation(fields: [idPresentacion], references: [idPresentacion], onDelete: Restrict)
+
+  @@unique([idListaPrecio, idPresentacion])
+  @@index([idPresentacion])
+  @@map("precio_presentacion")
+}
+
+// ============================================
+// PRODUCTO_VARIANTE
+// idValor: valor del atributo principal. NULL solo en la variante unica
+//   de un producto sin atributo principal.
+// idListaPrecio: OBLIGATORIA (por defecto la Principal del producto).
+// sku: lo genera un trigger; la app envia "" y el trigger lo reemplaza.
+// ============================================
+model ProductoVariante {
+  idVariante    Int            @id @default(autoincrement()) @map("id_variante")
+  idProducto    Int            @map("id_producto")
+  idValor       Int?           @map("id_valor")
+  idListaPrecio Int            @map("id_lista_precio")
+  idMarca       Int?           @map("id_marca")
+  sku           String         @unique @default("") @db.VarChar(50)
+  codigoBarras  String?        @unique @map("codigo_barras") @db.VarChar(100)
+  peso          Decimal?       @db.Decimal(10, 2)
+  estado        EstadoGenerico @default(Activo)
+
+  producto    Producto       @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict)
+  valor       ValorAtributo? @relation(fields: [idValor], references: [idValor], onDelete: Restrict)
+  listaPrecio ListaPrecio    @relation(fields: [idListaPrecio], references: [idListaPrecio], onDelete: Restrict)
+  marca       Marca?         @relation(fields: [idMarca], references: [idMarca], onDelete: Restrict)
+
+  imagenes              ImagenVariante[]
+  inventario            Inventario?
+  movimientosInventario MovimientoInventario[]
+  carritoItems          CarritoDetalle[]
+  pedidoItems           PedidoDetalle[]
+
+  @@unique([idProducto, idValor])
+  @@index([idProducto])
+  @@index([idListaPrecio])
+  @@map("producto_variante")
+}
+
+// ============================================
+// INVENTARIO (1:1 con variante) - copia rapida del stock
+// La fuente de verdad son los movimientos. Unidades fisicas.
+// ============================================
+model Inventario {
+  idInventario Int  @id @default(autoincrement()) @map("id_inventario")
+  idVariante   Int  @unique @map("id_variante")
+  stockActual  Int  @default(0) @map("stock_actual")
+  stockMinimo  Int  @default(0) @map("stock_minimo")
+  stockMaximo  Int? @map("stock_maximo")
+
+  variante ProductoVariante @relation(fields: [idVariante], references: [idVariante], onDelete: Restrict)
+
+  @@map("inventario")
+}
+
+// ============================================
+// MOVIMIENTO_INVENTARIO (inmutable: sin UPDATE ni DELETE)
+// cantidad CON SIGNO: positivo suma, negativo resta. Unidades fisicas.
+// idPedidoDetalle: solo en Venta y ReversionCancelacion.
+// ============================================
+model MovimientoInventario {
+  idMovimiento    Int            @id @default(autoincrement()) @map("id_movimiento")
+  idVariante      Int            @map("id_variante")
+  idPedidoDetalle Int?           @map("id_pedido_detalle")
+  idUsuario       Int            @map("id_usuario")
+  tipo            TipoMovimiento
+  cantidad        Int
+  stockAnterior   Int            @map("stock_anterior")
+  stockNuevo      Int            @map("stock_nuevo")
+  motivo          String?        @db.VarChar(255)
+  fecha           DateTime       @default(now())
+
+  variante      ProductoVariante @relation(fields: [idVariante], references: [idVariante], onDelete: Restrict)
+  usuario       Usuario          @relation(fields: [idUsuario], references: [id_usuario], onDelete: Restrict)
+  pedidoDetalle PedidoDetalle?   @relation(fields: [idPedidoDetalle], references: [idDetalle], onDelete: Restrict)
+
+  @@index([idVariante, fecha])
+  @@index([idPedidoDetalle])
+  @@map("movimiento_inventario")
+}
+
+// ============================================
+// CARRITO (unica parte donde se permite borrar lineas)
+// cantidad en UNIDADES FISICAS. La presentacion debe tener precio activo
+// en la lista de la variante. Se revalida al confirmar.
+// ============================================
+model Carrito {
+  idCarrito     Int      @id @default(autoincrement()) @map("id_carrito")
+  idUsuario     Int      @unique @map("id_usuario")
+  fechaCreacion DateTime @default(now()) @map("fecha_creacion")
+
+  usuario Usuario          @relation(fields: [idUsuario], references: [id_usuario], onDelete: Restrict)
+  items   CarritoDetalle[]
+
+  @@map("carrito")
+}
+
+model CarritoDetalle {
+  idDetalle      Int @id @default(autoincrement()) @map("id_detalle")
+  idCarrito      Int @map("id_carrito")
+  idVariante     Int @map("id_variante")
+  idPresentacion Int @map("id_presentacion")
+  cantidad       Int
+
+  carrito      Carrito          @relation(fields: [idCarrito], references: [idCarrito], onDelete: Cascade)
+  variante     ProductoVariante @relation(fields: [idVariante], references: [idVariante], onDelete: Restrict)
+  presentacion Presentacion     @relation(fields: [idPresentacion], references: [idPresentacion], onDelete: Restrict)
+
+  @@unique([idCarrito, idVariante, idPresentacion])
+  @@index([idVariante])
+  @@index([idPresentacion])
+  @@map("carrito_detalle")
+}
+
+// ============================================
+// ENTREGA
+// ============================================
+model PuntoEntrega {
+  idPuntoEntrega     Int              @id @default(autoincrement()) @map("id_punto_entrega")
+  nombre             String           @unique @db.VarChar(150)
+  descripcion        String?          @db.Text
+  referencia         String?          @db.VarChar(255)
+  estado             EstadoGenerico   @default(Activo)
+  orden              Int              @default(0)
+  tipo               TipoPuntoEntrega
+  fechaCreacion      DateTime         @default(now()) @map("fecha_creacion")
+  fechaActualizacion DateTime         @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  pedidos Pedido[]
+
+  @@index([estado, tipo, orden])
+  @@map("punto_entrega")
+}
+
+model ConfiguracionEntrega {
+  id                  Int      @id @default(1)
+  deliveryHabilitado  Boolean  @default(true) @map("delivery_habilitado")
+  montoMinimoDelivery Decimal  @default(150) @map("monto_minimo_delivery") @db.Decimal(10, 2)
+  mensajeDelivery     String?  @map("mensaje_delivery") @db.VarChar(255)
+  fechaActualizacion  DateTime @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  @@map("configuracion_entrega")
+}
+
+// ============================================
+// PEDIDO (solo tienda online; el cliente debe tener cuenta)
+// Crear: no toca stock. Confirmar (ADMIN/EMPLEADO): descuenta stock.
+// Total = suma de totalLinea (trigger/validacion).
+// ============================================
+model Pedido {
+  idPedido               Int            @id @default(autoincrement()) @map("id_pedido")
+  idUsuario              Int            @map("id_usuario")
+  estado                 EstadoPedido   @default(PENDIENTE)
+  total                  Decimal        @db.Decimal(10, 2)
+  nombreContacto         String         @map("nombre_contacto") @db.VarChar(150)
+  telefonoContacto       String         @map("telefono_contacto") @db.VarChar(50)
+  direccionEntrega       String?        @map("direccion_entrega") @db.VarChar(255)
+  metodoEntrega          MetodoEntrega? @map("metodo_entrega")
+  idPuntoEntrega         Int?           @map("id_punto_entrega")
+  puntoEntregaNombre     String?        @map("punto_entrega_nombre") @db.VarChar(150)
+  puntoEntregaReferencia String?        @map("punto_entrega_referencia") @db.VarChar(255)
+  deliveryZona           String?        @map("delivery_zona") @db.VarChar(150)
+  deliveryDireccion      String?        @map("delivery_direccion") @db.VarChar(255)
+  deliveryReferencia     String?        @map("delivery_referencia") @db.VarChar(255)
+  notas                  String?        @db.Text
+  idUsuarioConfirmo      Int?           @map("id_usuario_confirmo")
+  fechaConfirmacion      DateTime?      @map("fecha_confirmacion")
+  fechaEntrega           DateTime?      @map("fecha_entrega")
+  fechaCancelacion       DateTime?      @map("fecha_cancelacion")
+  motivoCancelacion      String?        @map("motivo_cancelacion") @db.VarChar(255)
+  fechaCreacion          DateTime       @default(now()) @map("fecha_creacion")
+  fechaActualizacion     DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
+
+  usuario      Usuario         @relation("PedidoCliente", fields: [idUsuario], references: [id_usuario], onDelete: Restrict)
+  confirmadoPor Usuario?       @relation("PedidoConfirmadoPor", fields: [idUsuarioConfirmo], references: [id_usuario], onDelete: Restrict)
+  puntoEntrega PuntoEntrega?   @relation(fields: [idPuntoEntrega], references: [idPuntoEntrega], onDelete: Restrict)
+  items        PedidoDetalle[]
+
+  @@index([idUsuario, fechaCreacion])
+  @@index([idPuntoEntrega])
+  @@index([estado])
+  @@map("pedido")
+}
+
+// Todo congelado al crear el pedido.
+// cantidad en UNIDADES FISICAS. totalLinea = ceil(cantidad x precioUnitario, 0.10).
+model PedidoDetalle {
+  idDetalle      Int     @id @default(autoincrement()) @map("id_detalle")
+  idPedido       Int     @map("id_pedido")
+  idVariante     Int     @map("id_variante")
+  idPresentacion Int     @map("id_presentacion")
+  idListaPrecio  Int     @map("id_lista_precio")
+  cantidad       Int
+  precioUnitario Decimal @map("precio_unitario") @db.Decimal(12, 4)
+  totalLinea     Decimal @map("total_linea") @db.Decimal(10, 2)
+  saltoUsado     Int     @map("salto_usado")
+  minimoUsado    Int     @map("minimo_usado")
+
+  presentacionNombre   String  @map("presentacion_nombre") @db.VarChar(100)
+  listaPrecioNombre    String  @map("lista_precio_nombre") @db.VarChar(100)
+  nombreProductoSnapshot String @map("nombre_producto_snapshot") @db.VarChar(150)
+  skuSnapshot          String  @map("sku_snapshot") @db.VarChar(50)
+  // Vacios en productos sin atributo principal
+  nombreAtributoPrincipalSnapshot String? @map("nombre_atributo_principal_snapshot") @db.VarChar(100)
+  valorAtributoPrincipalSnapshot  String? @map("valor_atributo_principal_snapshot") @db.VarChar(100)
+
+  pedido       Pedido                 @relation(fields: [idPedido], references: [idPedido], onDelete: Restrict)
+  variante     ProductoVariante       @relation(fields: [idVariante], references: [idVariante], onDelete: Restrict)
+  presentacion Presentacion           @relation(fields: [idPresentacion], references: [idPresentacion], onDelete: Restrict)
+  listaPrecio  ListaPrecio            @relation(fields: [idListaPrecio], references: [idListaPrecio], onDelete: Restrict)
+  movimientos  MovimientoInventario[]
+
+  @@index([idPedido])
+  @@index([idVariante])
+  @@index([idPresentacion])
+  @@map("pedido_detalle")
+}
+
+// ============================================
+// REFRESH TOKEN (fusion auth existente)
+// Guarda hash Argon2 del refresh token. onDelete: Restrict.
+// ============================================
 model RefreshToken {
   id        Int       @id @default(autoincrement())
-  userId    Int
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+  idUsuario Int       @map("id_usuario")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  usuario Usuario @relation(fields: [idUsuario], references: [id_usuario], onDelete: Restrict)
 
-  @@index([userId])
-  @@map("refresh_tokens")
+  @@index([idUsuario])
+  @@map("refresh_token")
 }
