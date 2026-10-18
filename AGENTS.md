@@ -75,8 +75,17 @@ pnpm exec prisma generate                      # regenerar cliente
 - Las URLs deben incluir `sslmode=require`.
 - Nunca ejecutar `migrate dev` ni `migrate reset` contra la rama de producción.
 - No hay Postgres local en Docker; `docker compose` solo levanta Redis.
-- Modelos base: `User` (id, email único, passwordHash, role, createdAt, updatedAt) y `RefreshToken` (id, userId, tokenHash, expiresAt, revokedAt, createdAt).
+- Modelos base: `Usuario` (`id_usuario`, `email`, `passwordHash` con Argon2, `rol` ADMIN/EMPLEADO/CLIENTE, `estado`, …) y `RefreshToken` (`idUsuario` FK Restrict, `tokenHash`, `expiresAt`, `revokedAt`, `createdAt`).
+- El schema completo está en `prisma/schema.prisma`; la fuente de reglas en `docs/schema-final.prisma`.
 - Nunca ejecutar `prisma migrate reset` ni borrar volúmenes de Docker sin confirmación.
+
+## Decisiones de base de datos
+- SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
+- Regla 22: una variante inactiva solo admite movimientos `Ajuste`, `Merma` y `ReversionCancelacion`.
+- Tras `INSERT` en `producto`, el `RETURNING` no trae `id_lista_principal` (lo asigna un trigger `AFTER INSERT`): releer la fila.
+- El stock lo escribe la aplicación (no hay trigger); `movimiento_inventario` es la bitácora. Siempre dentro de una transacción.
+- Los tests de integración exigen branch desechable (los triggers impiden borrar datos).
+- Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
 
 ## Git
 - Commits pequeños con formato convencional: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
