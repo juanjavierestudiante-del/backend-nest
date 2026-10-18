@@ -365,7 +365,7 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
     });
 
-    it('refuses to refresh when the user is Inactivo', async () => {
+    it('refuses to refresh when the user is Inactivo and revokes the whole family', async () => {
       const { service, prisma } = setup();
       prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
       prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
@@ -375,6 +375,26 @@ describe('AuthService', () => {
 
       expect(await service.refresh(cookieFor(10))).toBeNull();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      // Family wipe (by user) runs inside the transaction and is committed on return.
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { idUsuario: 1, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('revokes the whole family when the user no longer exists', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.usuario.findUnique.mockResolvedValue(null);
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { idUsuario: 1, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
     });
 
     it('reflects the current role from the database in the new access token', async () => {

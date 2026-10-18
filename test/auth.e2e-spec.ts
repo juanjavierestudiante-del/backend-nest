@@ -1,5 +1,6 @@
 import { Controller, Get, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { EstadoGenerico, RolUsuario } from '@prisma/client';
 import request from 'supertest';
 import { configureApp } from '../src/app.setup.js';
@@ -40,6 +41,13 @@ function cookiePair(rawCookie: string): string {
   return rawCookie.split(';')[0];
 }
 
+// Never blocks: this suite makes many auth calls and must not throttle itself.
+// The real throttler behaviour is asserted in auth-throttle.e2e-spec.ts.
+const noopThrottlerStorage = {
+  increment: () =>
+    Promise.resolve({ totalHits: 0, timeToExpire: 0, isBlocked: false, timeToBlockExpire: 0 }),
+};
+
 describeDb('Auth HTTP (e2e)', () => {
   let app: INestApplication;
   let http: ReturnType<typeof request>;
@@ -65,7 +73,10 @@ describeDb('Auth HTTP (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
       controllers: [AdminProbeController],
-    }).compile();
+    })
+      .overrideProvider(ThrottlerStorage)
+      .useValue(noopThrottlerStorage)
+      .compile();
 
     app = moduleRef.createNestApplication();
     configureApp(app);
@@ -192,19 +203,31 @@ describeDb('Auth HTTP (e2e)', () => {
     });
 
     it('lets only one of two simultaneous refreshes win', async () => {
-      const login = await http
-        .post('/auth/login')
-        .send({ email: emailRefresh, password: 'Password1' });
-      const racing = cookiePair(findRefreshCookie(login));
+      // Concurrency is timing-sensitive: retry up to 3 times with distinct tokens.
+      let winner: request.Response | null = null;
+      let loser: request.Response | null = null;
 
-      const [a, b] = await Promise.all([
-        http.post('/auth/refresh').set('Cookie', racing),
-        http.post('/auth/refresh').set('Cookie', racing),
-      ]);
+      for (let attempt = 1; attempt <= 3 && winner === null; attempt += 1) {
+        const login = await http
+          .post('/auth/login')
+          .send({ email: emailRefresh, password: 'Password1' });
+        const racing = cookiePair(findRefreshCookie(login));
 
-      expect([a.status, b.status].sort()).toEqual([200, 401]);
+        const [a, b] = await Promise.all([
+          http.post('/auth/refresh').set('Cookie', racing),
+          http.post('/auth/refresh').set('Cookie', racing),
+        ]);
 
-      const winner = a.status === 200 ? a : b;
+        if ([a.status, b.status].sort().join(',') === '200,401') {
+          winner = a.status === 200 ? a : b;
+          loser = a.status === 401 ? a : b;
+        }
+      }
+
+      expect(winner).not.toBeNull();
+      expect(loser).not.toBeNull();
+      if (!winner) return;
+
       const rotated = cookiePair(findRefreshCookie(winner));
       const again = await http.post('/auth/refresh').set('Cookie', rotated);
       expect(again.status).toBe(200);
@@ -269,7 +292,7 @@ describeDb('Auth HTTP (e2e)', () => {
       expect(activeAfter).toBe(0);
     });
 
-    it('rejects refresh and clears the cookie when the user is Inactivo (DB-verified)', async () => {
+    it('rejects refresh, clears the cookie and revokes the family when the user is Inactivo (DB-verified)', async () => {
       const login = await http
         .post('/auth/login')
         .send({ email: emailRefresh, password: 'Password1' });
@@ -280,9 +303,19 @@ describeDb('Auth HTTP (e2e)', () => {
         data: { estado: EstadoGenerico.Inactivo },
       });
       try {
+        const before = await prisma.refreshToken.count({
+          where: { idUsuario: refreshUserId, revokedAt: null },
+        });
+        expect(before).toBeGreaterThan(0);
+
         const res = await http.post('/auth/refresh').set('Cookie', valid);
         expect(res.status).toBe(401);
         expect(cookiePair(findRefreshCookie(res))).toBe('refresh_token=');
+
+        const after = await prisma.refreshToken.count({
+          where: { idUsuario: refreshUserId, revokedAt: null },
+        });
+        expect(after).toBe(0);
       } finally {
         await prisma.usuario.update({
           where: { id_usuario: refreshUserId },

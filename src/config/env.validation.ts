@@ -1,5 +1,18 @@
 import { plainToInstance, Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUrl, validateSync } from 'class-validator';
+import {
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+  validateSync,
+} from 'class-validator';
+
+// Durations accepted by jsonwebtoken / the refresh-cookie helper: 15m, 7d, 12h, 30s…
+const FORMATO_DURACION = /^\d+(s|m|h|d)$/;
 
 export class EnvironmentVariables {
   @IsString()
@@ -30,11 +43,25 @@ export class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
+  @Matches(FORMATO_DURACION, {
+    message: 'JWT_EXPIRES_IN must look like 15m, 12h or 7d',
+  })
   JWT_EXPIRES_IN?: string;
 
   @IsOptional()
   @IsString()
+  @Matches(FORMATO_DURACION, {
+    message: 'JWT_REFRESH_EXPIRES_IN must look like 30s, 12h or 7d',
+  })
   JWT_REFRESH_EXPIRES_IN?: string;
+
+  @IsOptional()
+  @IsEmail()
+  ADMIN_EMAIL?: string;
+
+  @IsOptional()
+  @IsString()
+  ADMIN_PASSWORD?: string;
 
   // Explicit transform: class-validator's implicit Boolean() would turn the
   // string "false" into true.

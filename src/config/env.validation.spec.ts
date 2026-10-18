@@ -51,4 +51,39 @@ describe('validateEnv', () => {
     expect(env.COOKIE_SAMESITE).toBe('none');
     expect(env.COOKIE_SECURE).toBe(true);
   });
+
+  it('accepts valid JWT durations', () => {
+    const env = validateEnv({
+      ...base,
+      JWT_EXPIRES_IN: '15m',
+      JWT_REFRESH_EXPIRES_IN: '7d',
+    });
+    expect(env.JWT_EXPIRES_IN).toBe('15m');
+    expect(env.JWT_REFRESH_EXPIRES_IN).toBe('7d');
+  });
+
+  it('rejects a malformed JWT_EXPIRES_IN', () => {
+    expect(() => validateEnv({ ...base, JWT_EXPIRES_IN: '15 minutes' })).toThrow(/JWT_EXPIRES_IN/);
+    expect(() => validateEnv({ ...base, JWT_EXPIRES_IN: '15' })).toThrow(/JWT_EXPIRES_IN/);
+    expect(() => validateEnv({ ...base, JWT_EXPIRES_IN: 'm15' })).toThrow(/JWT_EXPIRES_IN/);
+  });
+
+  it('rejects a malformed JWT_REFRESH_EXPIRES_IN', () => {
+    expect(() => validateEnv({ ...base, JWT_REFRESH_EXPIRES_IN: '7 days' })).toThrow(
+      /JWT_REFRESH_EXPIRES_IN/,
+    );
+    expect(() => validateEnv({ ...base, JWT_REFRESH_EXPIRES_IN: '1w' })).toThrow(
+      /JWT_REFRESH_EXPIRES_IN/,
+    );
+  });
+
+  it('accepts optional ADMIN_EMAIL / ADMIN_PASSWORD and validates the email', () => {
+    const env = validateEnv({
+      ...base,
+      ADMIN_EMAIL: 'admin@example.com',
+      ADMIN_PASSWORD: 'Password1',
+    });
+    expect(env.ADMIN_EMAIL).toBe('admin@example.com');
+    expect(() => validateEnv({ ...base, ADMIN_EMAIL: 'not-an-email' })).toThrow(/ADMIN_EMAIL/);
+  });
 });

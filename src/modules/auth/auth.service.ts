@@ -188,7 +188,15 @@ export class AuthService {
 
       // Re-read from the DB: status and role must reflect the current row.
       const usuario = await tx.usuario.findUnique({ where: { id_usuario: stored.idUsuario } });
-      if (!usuario || usuario.estado !== EstadoGenerico.Activo) return null;
+      if (!usuario || usuario.estado !== EstadoGenerico.Activo) {
+        // Deactivated or deleted account: revoke every live token of the user so
+        // no sibling refresh survives. Commits with the transaction (no throw).
+        await tx.refreshToken.updateMany({
+          where: { idUsuario: stored.idUsuario, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        return null;
+      }
 
       const secret = generateRefreshSecret();
       const creado = await tx.refreshToken.create({
