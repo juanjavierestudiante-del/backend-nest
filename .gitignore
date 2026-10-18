@@ -6,3 +6,5 @@ coverage/
 !.env.example
 *.tsbuildinfo
 prisma/*.db
+.agents/
+skills-lock.json
