@@ -197,6 +197,40 @@ BEGIN
     'éxito',
     format('DELETE FROM carrito_detalle WHERE id_detalle = %s', v_linea_id)
   );
+
+  -- ------------------------------------------------------------------
+  -- (h) Rule 22 (adjusted): an inactive variant only accepts Ajuste,
+  --     Merma and ReversionCancelacion. Venta and Compra stay blocked.
+  -- ------------------------------------------------------------------
+  UPDATE producto_variante SET estado = 'Inactivo' WHERE id_variante = v_var_id;
+
+  PERFORM pg_temp.expect_fail(
+    'h. Regla 22: variante Inactiva + movimiento Venta',
+    'excepción',
+    format('INSERT INTO movimiento_inventario (id_variante, id_usuario, tipo, cantidad, stock_anterior, stock_nuevo) VALUES (%s, %s, %L, -1, 0, -1)',
+           v_var_id, v_usr_id, 'Venta')
+  );
+
+  PERFORM pg_temp.expect_fail(
+    'h2. Regla 22: variante Inactiva + movimiento Compra',
+    'excepción',
+    format('INSERT INTO movimiento_inventario (id_variante, id_usuario, tipo, cantidad, stock_anterior, stock_nuevo) VALUES (%s, %s, %L, 1, 0, 1)',
+           v_var_id, v_usr_id, 'Compra')
+  );
+
+  PERFORM pg_temp.expect_ok(
+    'h3. Regla 22: variante Inactiva + ReversionCancelacion',
+    'éxito',
+    format('INSERT INTO movimiento_inventario (id_variante, id_usuario, tipo, cantidad, stock_anterior, stock_nuevo) VALUES (%s, %s, %L, 1, 0, 1)',
+           v_var_id, v_usr_id, 'ReversionCancelacion')
+  );
+
+  PERFORM pg_temp.expect_ok(
+    'h4. Regla 22: variante Inactiva + Ajuste (con motivo)',
+    'éxito',
+    format('INSERT INTO movimiento_inventario (id_variante, id_usuario, tipo, cantidad, stock_anterior, stock_nuevo, motivo) VALUES (%s, %s, %L, 1, 0, 1, %L)',
+           v_var_id, v_usr_id, 'Ajuste', 'suite')
+  );
 END $$;
 
 -- Report.

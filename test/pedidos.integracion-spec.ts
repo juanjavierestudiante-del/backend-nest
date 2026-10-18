@@ -45,6 +45,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
   let varBurbujaVerdeMayorista: { idVariante: number; sku: string };
 
   // Producto "Globos foil"
+  let foilProductoId: number;
   let foilPrincipalLista: number;
   let foilPaquete: number;
   let varFoilAzul: { idVariante: number; sku: string };
@@ -244,6 +245,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
 
     // ---- Globos foil ----
     const foil = await crearProducto(`Globos foil ${suf}`, `foil-prod-${suf}`, catFoil.idCategoria);
+    foilProductoId = foil.idProducto;
     foilPrincipalLista = foil.idListaPrincipal!;
     await crearPresentacion(foil.idProducto, 'Unidad', 1, 1, 1, true, foilPrincipalLista, PRECIO_UNIDAD);
     foilPaquete = (
@@ -431,11 +433,74 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     ).rejects.toThrow(/negativo/);
   });
 
-  it('regla 22: una variante inactiva solo admite Ajuste o Merma', async () => {
+  it('regla 22: una variante inactiva solo admite Ajuste, Merma o ReversionCancelacion', async () => {
     await prisma.productoVariante.update({
       where: { idVariante: varFoilRojo.idVariante },
       data: { estado: 'Inactivo' },
     });
     await expect(ingresarStock(varFoilRojo.idVariante, 10)).rejects.toThrow(/inactiva/);
+  });
+
+  it('regla 22: cancela un CONFIRMADO con la variante inactiva (ReversionCancelacion permitida)', async () => {
+    const pedido = await crearPedidoCon([
+      { idVariante: varBurbujaRojo.idVariante, idPresentacion: burbujaUnidad, cantidad: 3 },
+    ]);
+    const stockAntes = await stockDe(varBurbujaRojo.idVariante);
+    await pedidos.confirmarPedido(pedido.idPedido, empleadoId);
+    expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes - 3);
+
+    await prisma.productoVariante.update({
+      where: { idVariante: varBurbujaRojo.idVariante },
+      data: { estado: 'Inactivo' },
+    });
+    const inactiva = await prisma.productoVariante.findUniqueOrThrow({
+      where: { idVariante: varBurbujaRojo.idVariante },
+    });
+    expect(inactiva.estado).toBe('Inactivo');
+
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'variante inactiva' });
+    expect(cancelado.estado).toBe('CANCELADO');
+    expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
+
+    const reversion = await prisma.movimientoInventario.findMany({
+      where: {
+        idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) },
+        tipo: 'ReversionCancelacion',
+      },
+    });
+    expect(reversion).toHaveLength(1);
+    expect(reversion[0].cantidad).toBe(3);
+  });
+
+  it('regla 22: cancela un CONFIRMADO con el producto inactivo (cascada regla 17)', async () => {
+    await ingresarStock(varFoilAzul.idVariante, 100);
+    const pedido = await crearPedidoCon([
+      { idVariante: varFoilAzul.idVariante, idPresentacion: foilPaquete, cantidad: 100 },
+    ]);
+    const stockAntes = await stockDe(varFoilAzul.idVariante);
+    await pedidos.confirmarPedido(pedido.idPedido, empleadoId);
+    expect(await stockDe(varFoilAzul.idVariante)).toBe(stockAntes - 100);
+
+    await prisma.producto.update({
+      where: { idProducto: foilProductoId },
+      data: { estado: 'Inactivo' },
+    });
+    const varianteCascada = await prisma.productoVariante.findUniqueOrThrow({
+      where: { idVariante: varFoilAzul.idVariante },
+    });
+    expect(varianteCascada.estado).toBe('Inactivo');
+
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'producto inactivo' });
+    expect(cancelado.estado).toBe('CANCELADO');
+    expect(await stockDe(varFoilAzul.idVariante)).toBe(stockAntes);
+
+    const reversion = await prisma.movimientoInventario.findMany({
+      where: {
+        idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) },
+        tipo: 'ReversionCancelacion',
+      },
+    });
+    expect(reversion).toHaveLength(1);
+    expect(reversion[0].cantidad).toBe(100);
   });
 });
