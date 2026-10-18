@@ -4,6 +4,7 @@ import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { validateEnv } from './config/env.validation.js';
+import { PINO_REDACT_PATHS } from './config/logger.config.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { UsersModule } from './modules/users/users.module.js';
@@ -26,7 +27,7 @@ import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
             config.get<string>('NODE_ENV') !== 'production'
               ? { target: 'pino-pretty', options: { singleLine: true } }
               : undefined,
-          redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+          redact: PINO_REDACT_PATHS,
         },
       }),
     }),

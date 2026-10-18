@@ -4,6 +4,9 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtStrategy } from './jwt.strategy.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
+import { AuthController } from './auth.controller.js';
+import { AuthService } from './auth.service.js';
+import { PasswordService } from './password.service.js';
 
 @Module({
   imports: [
@@ -19,7 +22,8 @@ import { JwtAuthGuard } from './jwt-auth.guard.js';
       }),
     }),
   ],
-  providers: [JwtStrategy, JwtAuthGuard],
-  exports: [JwtModule, JwtAuthGuard],
+  controllers: [AuthController],
+  providers: [AuthService, PasswordService, JwtStrategy, JwtAuthGuard],
+  exports: [JwtModule, JwtAuthGuard, PasswordService],
 })
 export class AuthModule {}

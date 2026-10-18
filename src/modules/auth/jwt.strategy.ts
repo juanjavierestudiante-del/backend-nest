@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
+import type { RolUsuario } from '@prisma/client';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 
 interface JwtPayload {
   sub: number;
   email: string;
-  role: string;
+  role: RolUsuario;
 }
 
 @Injectable()
