@@ -8,6 +8,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PedidosModule } from './modules/pedidos/pedidos.module.js';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
 
 @Module({
@@ -34,6 +35,7 @@ import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
     RedisModule,
     UsersModule,
     AuthModule,
+    PedidosModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
