@@ -87,6 +87,9 @@ pnpm exec prisma generate                      # regenerar cliente
 - Los tests de integración exigen branch desechable (los triggers impiden borrar datos).
 - Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
 
+## Pendientes
+- **Job de limpieza de refresh tokens expirados**: añadir una tarea programada que borre (o marque) filas de `RefreshToken` con `expiresAt` en el pasado y `revokedAt` no nulo, para evitar crecimiento indefinido de la tabla.
+
 ## Git
 - Commits pequeños con formato convencional: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
 - Un commit por cambio lógico.

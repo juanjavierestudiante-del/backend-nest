@@ -1,27 +1,88 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { CurrentUser, type AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
-import { AuthService } from './auth.service.js';
+import { AuthService, type AuthResult } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import {
+  clearRefreshCookie,
+  readRefreshCookieSettings,
+  REFRESH_COOKIE_NAME,
+  setRefreshCookie,
+  type RefreshCookieSettings,
+} from './refresh-cookie.js';
+
+const MENSAJE_CREDENCIALES = 'Credenciales inválidas';
 
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  private readonly frontendUrl: string;
+  private readonly cookieSettings: RefreshCookieSettings;
+
+  constructor(
+    private readonly authService: AuthService,
+    config: ConfigService,
+  ) {
+    this.frontendUrl = config.get<string>('FRONTEND_URL', '');
+    this.cookieSettings = readRefreshCookieSettings(config);
+  }
 
   @Public()
   @Post('register')
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+  async register(@Body() dto: RegisterDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.register(dto);
+    setRefreshCookie(res, result.refreshToken, this.cookieSettings);
+    return this.toResponse(result);
   }
 
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  login(@Body() dto: LoginDto) {
-    return this.authService.login(dto);
+  async login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.login(dto);
+    setRefreshCookie(res, result.refreshToken, this.cookieSettings);
+    return this.toResponse(result);
+  }
+
+  @Public()
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.ensureAllowedOrigin(req);
+
+    const result = await this.authService.refresh(readCookie(req));
+    if (!result) {
+      clearRefreshCookie(res, this.cookieSettings);
+      throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+    }
+
+    setRefreshCookie(res, result.refreshToken, this.cookieSettings);
+    return this.toResponse(result);
+  }
+
+  @Public()
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
+    this.ensureAllowedOrigin(req);
+    await this.authService.logout(readCookie(req));
+    // Always clear, even when the token was already invalid: logout is idempotent.
+    clearRefreshCookie(res, this.cookieSettings);
   }
 
   @ApiBearerAuth()
@@ -29,4 +90,22 @@ export class AuthController {
   me(@CurrentUser() user: AuthUser) {
     return this.authService.me(user.sub);
   }
+
+  /** Body never carries refresh material; the refresh token travels in the cookie. */
+  private toResponse(result: AuthResult) {
+    return { usuario: result.usuario, accessToken: result.accessToken };
+  }
+
+  /** Cookie-bound endpoints reject a present-but-foreign Origin header. */
+  private ensureAllowedOrigin(req: Request): void {
+    const origin = req.headers.origin;
+    if (origin && origin !== this.frontendUrl) {
+      throw new ForbiddenException('Origen no permitido');
+    }
+  }
+}
+
+function readCookie(req: Request): string | undefined {
+  const cookies = (req as { cookies?: Record<string, string> }).cookies;
+  return cookies?.[REFRESH_COOKIE_NAME];
 }

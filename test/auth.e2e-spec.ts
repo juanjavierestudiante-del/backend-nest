@@ -1,9 +1,10 @@
 import { Controller, Get, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { RolUsuario } from '@prisma/client';
+import { EstadoGenerico, RolUsuario } from '@prisma/client';
 import request from 'supertest';
 import { configureApp } from '../src/app.setup.js';
 import { Roles } from '../src/common/decorators/roles.decorator.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
 
 /**
  * HTTP e2e for the auth module. Boots the real AppModule and applies
@@ -27,9 +28,22 @@ class AdminProbeController {
   }
 }
 
+function findRefreshCookie(res: request.Response): string {
+  const raw = res.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const found = list.find((cookie) => cookie.startsWith('refresh_token='));
+  if (!found) throw new Error('refresh_token cookie was not set');
+  return found;
+}
+
+function cookiePair(rawCookie: string): string {
+  return rawCookie.split(';')[0];
+}
+
 describeDb('Auth HTTP (e2e)', () => {
   let app: INestApplication;
   let http: ReturnType<typeof request>;
+  let prisma: PrismaService;
   let token = '';
 
   const sufijo = Math.floor(Math.random() * 1e8)
@@ -57,6 +71,7 @@ describeDb('Auth HTTP (e2e)', () => {
     configureApp(app);
     await app.init();
     http = request(app.getHttpServer());
+    prisma = app.get(PrismaService);
   });
 
   afterAll(async () => {
@@ -122,5 +137,158 @@ describeDb('Auth HTTP (e2e)', () => {
   it('rejects an anonymous request on an ADMIN-only route (401)', async () => {
     const res = await http.get('/__test/admin');
     expect(res.status).toBe(401);
+  });
+
+  describe('refresh y logout', () => {
+    const emailRefresh = `refresh-e2e-${Date.now()}@example.com`;
+    const telefonoRefresh = `6${Math.floor(Math.random() * 1e7)
+      .toString()
+      .padStart(7, '0')}`;
+    let rawCookie = '';
+    let cookie = '';
+    let refreshUserId = 0;
+
+    beforeAll(async () => {
+      const registered = await http.post('/auth/register').send({
+        nombre: 'E2E',
+        apellido: 'Refresh',
+        email: emailRefresh,
+        telefono: telefonoRefresh,
+        password: 'Password1',
+      });
+      refreshUserId = registered.body.usuario.id_usuario as number;
+      const res = await http
+        .post('/auth/login')
+        .send({ email: emailRefresh, password: 'Password1' });
+      rawCookie = findRefreshCookie(res);
+      cookie = cookiePair(rawCookie);
+    });
+
+    it('sets the refresh cookie httpOnly, path=/auth and without Domain', () => {
+      expect(rawCookie).toContain('HttpOnly');
+      expect(rawCookie).toContain('Path=/auth');
+      expect(rawCookie.toLowerCase()).not.toContain('domain=');
+      expect(cookie).toMatch(/^refresh_token=\d+\.[\w-]+$/);
+    });
+
+    it('rotates the cookie on refresh and never returns refresh material', async () => {
+      const res = await http.post('/auth/refresh').set('Cookie', cookie);
+      expect(res.status).toBe(200);
+      expect(res.body.accessToken).toEqual(expect.any(String));
+      expect(res.body).not.toHaveProperty('refreshToken');
+      expect(res.body).not.toHaveProperty('tokenHash');
+      expect(cookiePair(findRefreshCookie(res))).not.toBe(cookie);
+    });
+
+    it('rejects the rotated (old) cookie afterwards', async () => {
+      const res = await http.post('/auth/refresh').set('Cookie', cookie);
+      expect(res.status).toBe(401);
+    });
+
+    it('rejects refresh without a cookie and clears it', async () => {
+      const res = await http.post('/auth/refresh');
+      expect(res.status).toBe(401);
+      expect(cookiePair(findRefreshCookie(res))).toBe('refresh_token=');
+    });
+
+    it('lets only one of two simultaneous refreshes win', async () => {
+      const login = await http
+        .post('/auth/login')
+        .send({ email: emailRefresh, password: 'Password1' });
+      const racing = cookiePair(findRefreshCookie(login));
+
+      const [a, b] = await Promise.all([
+        http.post('/auth/refresh').set('Cookie', racing),
+        http.post('/auth/refresh').set('Cookie', racing),
+      ]);
+
+      expect([a.status, b.status].sort()).toEqual([200, 401]);
+
+      const winner = a.status === 200 ? a : b;
+      const rotated = cookiePair(findRefreshCookie(winner));
+      const again = await http.post('/auth/refresh').set('Cookie', rotated);
+      expect(again.status).toBe(200);
+
+      // The loser must not have wiped the family: the winner's token is still active.
+      const active = await prisma.refreshToken.count({
+        where: { idUsuario: refreshUserId, revokedAt: null },
+      });
+      expect(active).toBeGreaterThan(0);
+    });
+
+    it('returns 403 when the Origin header is foreign', async () => {
+      const res = await http
+        .post('/auth/refresh')
+        .set('Cookie', cookie)
+        .set('Origin', 'http://evil.example');
+      expect(res.status).toBe(403);
+    });
+
+    it('logout is idempotent, returns 204 and always clears the cookie', async () => {
+      const first = await http.post('/auth/logout').set('Cookie', cookie);
+      expect(first.status).toBe(204);
+      expect(cookiePair(findRefreshCookie(first))).toBe('refresh_token=');
+
+      const second = await http.post('/auth/logout').set('Cookie', cookie);
+      expect(second.status).toBe(204);
+    });
+
+    it('rejects logout from a foreign Origin (403)', async () => {
+      const res = await http.post('/auth/logout').set('Origin', 'http://evil.example');
+      expect(res.status).toBe(403);
+    });
+
+    it('revokes every token of the family when a rotated token is reused (DB-verified)', async () => {
+      const login = await http
+        .post('/auth/login')
+        .send({ email: emailRefresh, password: 'Password1' });
+      const reused = cookiePair(findRefreshCookie(login));
+      const reusedId = Number(reused.split('=')[1].split('.')[0]);
+
+      // Rotate it once: the token is now revoked and a sibling becomes active.
+      const rotated = await http.post('/auth/refresh').set('Cookie', reused);
+      expect(rotated.status).toBe(200);
+
+      // Backdate revokedAt beyond the grace window so reuse is treated as theft.
+      await prisma.refreshToken.update({
+        where: { id: reusedId },
+        data: { revokedAt: new Date(Date.now() - 60_000) },
+      });
+      const activeBefore = await prisma.refreshToken.count({
+        where: { idUsuario: refreshUserId, revokedAt: null },
+      });
+      expect(activeBefore).toBeGreaterThan(0);
+
+      const reuse = await http.post('/auth/refresh').set('Cookie', reused);
+      expect(reuse.status).toBe(401);
+      expect(cookiePair(findRefreshCookie(reuse))).toBe('refresh_token=');
+
+      const activeAfter = await prisma.refreshToken.count({
+        where: { idUsuario: refreshUserId, revokedAt: null },
+      });
+      expect(activeAfter).toBe(0);
+    });
+
+    it('rejects refresh and clears the cookie when the user is Inactivo (DB-verified)', async () => {
+      const login = await http
+        .post('/auth/login')
+        .send({ email: emailRefresh, password: 'Password1' });
+      const valid = cookiePair(findRefreshCookie(login));
+
+      await prisma.usuario.update({
+        where: { id_usuario: refreshUserId },
+        data: { estado: EstadoGenerico.Inactivo },
+      });
+      try {
+        const res = await http.post('/auth/refresh').set('Cookie', valid);
+        expect(res.status).toBe(401);
+        expect(cookiePair(findRefreshCookie(res))).toBe('refresh_token=');
+      } finally {
+        await prisma.usuario.update({
+          where: { id_usuario: refreshUserId },
+          data: { estado: EstadoGenerico.Activo },
+        });
+      }
+    });
   });
 });

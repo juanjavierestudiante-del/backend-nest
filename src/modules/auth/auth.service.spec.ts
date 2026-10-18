@@ -1,17 +1,26 @@
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { EstadoGenerico, ProveedorAuth, RolUsuario, type Usuario } from '@prisma/client';
+import {
+  EstadoGenerico,
+  ProveedorAuth,
+  RolUsuario,
+  type RefreshToken,
+  type Usuario,
+} from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { PasswordService } from './password.service.js';
+import { formatRefreshToken, hashRefreshSecret } from './refresh-token.util.js';
 
 type CreateArgs = { data: Record<string, unknown> };
 
 interface PrismaMock {
   usuario: { findUnique: jest.Mock; create: jest.Mock };
   authAccount: { create: jest.Mock };
+  refreshToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
   $transaction: jest.Mock;
 }
 
@@ -38,20 +47,53 @@ function makePrismaMock(): PrismaMock {
   const prisma: PrismaMock = {
     usuario: { findUnique: jest.fn(), create: jest.fn() },
     authAccount: { create: jest.fn() },
+    refreshToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation((cb: (tx: PrismaMock) => unknown) => cb(prisma));
+  prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 100 }));
   return prisma;
+}
+
+function makeRefreshToken(overrides: Partial<RefreshToken> = {}): RefreshToken {
+  return {
+    id: 100,
+    idUsuario: 1,
+    tokenHash: 'hash',
+    expiresAt: new Date(Date.now() + 60_000),
+    revokedAt: null,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+const REFRESH_SECRET = 'known-secret-0123456789';
+
+function storedRefreshToken(overrides: Partial<RefreshToken> = {}): RefreshToken {
+  return makeRefreshToken({
+    id: 10,
+    idUsuario: 1,
+    tokenHash: hashRefreshSecret(REFRESH_SECRET),
+    expiresAt: new Date(Date.now() + 60_000),
+    revokedAt: null,
+    ...overrides,
+  });
+}
+
+function cookieFor(id: number, secret: string = REFRESH_SECRET): string {
+  return formatRefreshToken(id, secret);
 }
 
 function setup() {
   const prisma = makePrismaMock();
   const passwords = new PasswordService();
   const jwt = { sign: jest.fn().mockReturnValue('access-token') };
+  const config = { get: jest.fn().mockReturnValue(undefined) };
   const service = new AuthService(
     prisma as unknown as PrismaService,
     jwt as unknown as JwtService,
     passwords,
+    config as unknown as ConfigService,
   );
   return { service, prisma, passwords, jwt };
 }
@@ -233,6 +275,168 @@ describe('AuthService', () => {
       prisma.usuario.findUnique.mockResolvedValue(null);
 
       await expect(service.me(999)).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+  });
+
+  describe('refresh', () => {
+    it('rotates a valid token and returns a new pair', async () => {
+      const { service, prisma, jwt } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 200 }));
+
+      const result = await service.refresh(cookieFor(10));
+
+      expect(result?.accessToken).toBe('access-token');
+      expect(result?.refreshToken.startsWith('200.')).toBe(true);
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 10, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: 1, role: RolUsuario.CLIENTE }),
+      );
+    });
+
+    it('does not issue a token when it loses the rotation race', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 0 });
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('revokes the whole family when a revoked token is reused after the grace window', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(
+        storedRefreshToken({ revokedAt: new Date(Date.now() - 20_000) }),
+      );
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { idUsuario: 1, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      // The family wipe runs outside any transaction, so a later throw cannot roll it back.
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke the family for a double request inside the grace window', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(
+        storedRefreshToken({ revokedAt: new Date(Date.now() - 5_000) }),
+      );
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('returns null for a wrong secret without touching the family', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+
+      expect(await service.refresh(cookieFor(10, 'wrong-secret'))).toBeNull();
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('returns null for a malformed cookie without hitting the database', async () => {
+      const { service, prisma } = setup();
+
+      expect(await service.refresh('garbage')).toBeNull();
+      expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('returns null for an unknown id', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(null);
+
+      expect(await service.refresh(cookieFor(999))).toBeNull();
+    });
+
+    it('returns null for an expired token', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(
+        storedRefreshToken({ expiresAt: new Date(Date.now() - 1_000) }),
+      );
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses to refresh when the user is Inactivo', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ estado: EstadoGenerico.Inactivo }),
+      );
+
+      expect(await service.refresh(cookieFor(10))).toBeNull();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('reflects the current role from the database in the new access token', async () => {
+      const { service, prisma, jwt } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario({ rol: RolUsuario.EMPLEADO }));
+      prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 200 }));
+
+      await service.refresh(cookieFor(10));
+
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ role: RolUsuario.EMPLEADO }),
+      );
+    });
+
+    it('never exposes the stored token hash', async () => {
+      const { service, prisma } = setup();
+      const stored = storedRefreshToken();
+      prisma.refreshToken.findUnique.mockResolvedValue(stored);
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 200 }));
+
+      const result = await service.refresh(cookieFor(10));
+
+      expect(JSON.stringify(result)).not.toContain(stored.tokenHash);
+    });
+  });
+
+  describe('logout', () => {
+    it('revokes a valid token', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(storedRefreshToken());
+
+      await service.logout(cookieFor(10));
+
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 10, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('is idempotent when the token is already revoked', async () => {
+      const { service, prisma } = setup();
+      prisma.refreshToken.findUnique.mockResolvedValue(
+        storedRefreshToken({ revokedAt: new Date() }),
+      );
+
+      await service.logout(cookieFor(10));
+
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op for a malformed or unknown cookie', async () => {
+      const { service, prisma } = setup();
+
+      await service.logout('nope');
+      prisma.refreshToken.findUnique.mockResolvedValue(null);
+      await service.logout(cookieFor(10));
+
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
     });
   });
 });
