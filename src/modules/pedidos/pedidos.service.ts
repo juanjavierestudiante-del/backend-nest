@@ -9,16 +9,130 @@ import {
   EstadoPedido,
   MetodoEntrega,
   Prisma,
+  RolUsuario,
   TipoMovimiento,
   type PedidoDetalle,
 } from '@prisma/client';
+import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
+import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from './dinero.util.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
 import { CrearPedidoDto } from './dto/crear-pedido.dto.js';
+import {
+  PedidoDto,
+  PedidoItemDto,
+  PedidoResumenDto,
+  PedidosPaginadosDto,
+} from './dto/pedido.dto.js';
 
 const DEFAULT_TX_TIMEOUT_MS = 15_000;
 const DEFAULT_TX_MAX_WAIT_MS = 10_000;
+
+// Flat selects: PedidoDetalle already stores frozen snapshots, so reads never
+// join the catalog.
+const ITEM_SELECT = {
+  idDetalle: true,
+  idVariante: true,
+  idPresentacion: true,
+  idListaPrecio: true,
+  cantidad: true,
+  precioUnitario: true,
+  totalLinea: true,
+  saltoUsado: true,
+  minimoUsado: true,
+  presentacionNombre: true,
+  nombreProductoSnapshot: true,
+  skuSnapshot: true,
+  nombreAtributoPrincipalSnapshot: true,
+  valorAtributoPrincipalSnapshot: true,
+} satisfies Prisma.PedidoDetalleSelect;
+
+const RESUMEN_SELECT = {
+  idPedido: true,
+  estado: true,
+  total: true,
+  metodoEntrega: true,
+  fechaCreacion: true,
+  fechaActualizacion: true,
+  items: { select: ITEM_SELECT },
+} satisfies Prisma.PedidoSelect;
+
+const DETALLE_SELECT = {
+  ...RESUMEN_SELECT,
+  idUsuario: true,
+  nombreContacto: true,
+  telefonoContacto: true,
+  direccionEntrega: true,
+  puntoEntregaNombre: true,
+  puntoEntregaReferencia: true,
+  deliveryZona: true,
+  deliveryDireccion: true,
+  deliveryReferencia: true,
+  notas: true,
+  idUsuarioConfirmo: true,
+  fechaConfirmacion: true,
+  fechaEntrega: true,
+  fechaCancelacion: true,
+  motivoCancelacion: true,
+} satisfies Prisma.PedidoSelect;
+
+type ItemRow = Prisma.PedidoDetalleGetPayload<{ select: typeof ITEM_SELECT }>;
+type ResumenRow = Prisma.PedidoGetPayload<{ select: typeof RESUMEN_SELECT }>;
+type DetalleRow = Prisma.PedidoGetPayload<{ select: typeof DETALLE_SELECT }>;
+
+function mapearItem(item: ItemRow): PedidoItemDto {
+  return {
+    idDetalle: item.idDetalle,
+    idVariante: item.idVariante,
+    idPresentacion: item.idPresentacion,
+    idListaPrecio: item.idListaPrecio,
+    cantidad: item.cantidad,
+    precioUnitario: item.precioUnitario.toString(),
+    totalLinea: item.totalLinea.toString(),
+    saltoUsado: item.saltoUsado,
+    minimoUsado: item.minimoUsado,
+    presentacionNombre: item.presentacionNombre,
+    nombreProductoSnapshot: item.nombreProductoSnapshot,
+    skuSnapshot: item.skuSnapshot,
+    nombreAtributoPrincipalSnapshot: item.nombreAtributoPrincipalSnapshot,
+    valorAtributoPrincipalSnapshot: item.valorAtributoPrincipalSnapshot,
+  };
+}
+
+function mapearResumen(pedido: ResumenRow): PedidoResumenDto {
+  return {
+    idPedido: pedido.idPedido,
+    estado: pedido.estado,
+    total: pedido.total.toString(),
+    metodoEntrega: pedido.metodoEntrega,
+    fechaCreacion: pedido.fechaCreacion,
+    fechaActualizacion: pedido.fechaActualizacion,
+    items: pedido.items.map(mapearItem),
+  };
+}
+
+/** `ocultarConfirmacion` strips the confirming user for CLIENTE callers. */
+function mapearDetalle(pedido: DetalleRow, ocultarConfirmacion: boolean): PedidoDto {
+  return {
+    ...mapearResumen(pedido),
+    idUsuario: pedido.idUsuario,
+    nombreContacto: pedido.nombreContacto,
+    telefonoContacto: pedido.telefonoContacto,
+    direccionEntrega: pedido.direccionEntrega,
+    puntoEntregaNombre: pedido.puntoEntregaNombre,
+    puntoEntregaReferencia: pedido.puntoEntregaReferencia,
+    deliveryZona: pedido.deliveryZona,
+    deliveryDireccion: pedido.deliveryDireccion,
+    deliveryReferencia: pedido.deliveryReferencia,
+    notas: pedido.notas,
+    idUsuarioConfirmo: ocultarConfirmacion ? null : pedido.idUsuarioConfirmo,
+    fechaConfirmacion: pedido.fechaConfirmacion,
+    fechaEntrega: pedido.fechaEntrega,
+    fechaCancelacion: pedido.fechaCancelacion,
+    motivoCancelacion: pedido.motivoCancelacion,
+  };
+}
 
 @Injectable()
 export class PedidosService {
@@ -469,5 +583,51 @@ export class PedidosService {
 
       return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
     }, this.txOptions);
+  }
+
+  /**
+   * Lists the orders owned by the given user, newest first. Every role is
+   * scoped to its own orders here; the admin-wide listing is a separate
+   * endpoint (PASO 4).
+   */
+  async listarPedidosDeUsuario(
+    idUsuario: number,
+    paginacion: PaginacionDto,
+  ): Promise<PedidosPaginadosDto> {
+    const { page, limit } = paginacion;
+    const where: Prisma.PedidoWhereInput = { idUsuario };
+
+    const [total, pedidos] = await Promise.all([
+      this.prisma.pedido.count({ where }),
+      this.prisma.pedido.findMany({
+        where,
+        orderBy: { fechaCreacion: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: RESUMEN_SELECT,
+      }),
+    ]);
+
+    return { data: pedidos.map(mapearResumen), meta: { page, limit, total } };
+  }
+
+  /**
+   * Returns one order. A CLIENTE can only read their own orders: a foreign id
+   * is reported as 404 so the endpoint does not leak which orders exist.
+   * ADMIN/EMPLEADO see any order, including who confirmed it.
+   */
+  async obtenerPedido(idPedido: number, actor: AuthUser): Promise<PedidoDto> {
+    const pedido = await this.prisma.pedido.findUnique({
+      where: { idPedido },
+      select: DETALLE_SELECT,
+    });
+    if (!pedido) throw new NotFoundException('Pedido no encontrado.');
+
+    const esCliente = actor.role === RolUsuario.CLIENTE;
+    if (esCliente && pedido.idUsuario !== actor.sub) {
+      throw new NotFoundException('Pedido no encontrado.');
+    }
+
+    return mapearDetalle(pedido, esCliente);
   }
 }
