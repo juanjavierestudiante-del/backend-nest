@@ -85,6 +85,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - Tras `INSERT` en `producto`, el `RETURNING` no trae `id_lista_principal` (lo asigna un trigger `AFTER INSERT`): releer la fila.
 - El stock lo escribe la aplicación (no hay trigger); `movimiento_inventario` es la bitácora. Siempre dentro de una transacción.
 - Concurrencia de stock: antes de leer/escribir `inventario` en confirmar/cancelar/registrarMovimiento, el servicio bloquea las filas con `SELECT … FOR UPDATE` ordenado por `id_variante` (`$queryRaw` + `Prisma.sql`). Evita actualizaciones perdidas frente a dos peticiones simultáneas. Las transiciones de estado usan `updateMany` condicional por estado y exigen `count === 1`.
+- Consultas: preferir `select` sobre `include` profundo, paginar las listas, evitar consultas dentro de bucles, y usar SQL crudo (`Prisma.sql`, nunca concatenando strings) solo con justificación (correctitud o mediciones).
 - Los tests de integración exigen branch desechable (los triggers impiden borrar datos).
 - Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
 
