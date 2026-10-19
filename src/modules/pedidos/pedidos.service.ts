@@ -397,7 +397,7 @@ export class PedidosService {
    * inside a single transaction (rule 20). The state transition is a
    * conditional update, so only one concurrent confirmation can win.
    */
-  async confirmarPedido(idPedido: number, idUsuarioConfirmo: number) {
+  async confirmarPedido(idPedido: number, idUsuarioConfirmo: number): Promise<PedidoDto> {
     return this.prisma.$transaction(async (tx) => {
       const pedido = await tx.pedido.findUnique({
         where: { idPedido },
@@ -530,7 +530,12 @@ export class PedidosService {
         await tx.inventario.update({ where: { idVariante }, data: { stockActual: stock } });
       }
 
-      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+      const confirmado = await tx.pedido.findUniqueOrThrow({
+        where: { idPedido },
+        select: DETALLE_SELECT,
+      });
+      // ADMIN/EMPLEADO see the confirming user.
+      return mapearDetalle(confirmado, false);
     }, this.txOptions);
   }
 
@@ -666,7 +671,7 @@ export class PedidosService {
   }
 
   /** Marks a CONFIRMADO order as ENTREGADO (conditional transition). */
-  async entregarPedido(idPedido: number) {
+  async entregarPedido(idPedido: number): Promise<PedidoDto> {
     return this.prisma.$transaction(async (tx) => {
       const pedido = await tx.pedido.findUnique({ where: { idPedido } });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
@@ -681,7 +686,11 @@ export class PedidosService {
         );
       }
 
-      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+      const entregado = await tx.pedido.findUniqueOrThrow({
+        where: { idPedido },
+        select: DETALLE_SELECT,
+      });
+      return mapearDetalle(entregado, false);
     }, this.txOptions);
   }
 

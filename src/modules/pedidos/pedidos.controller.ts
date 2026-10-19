@@ -60,4 +60,18 @@ export class PedidosController {
       soloPendiente: user.role === RolUsuario.CLIENTE,
     });
   }
+
+  @Patch(':id/confirmar')
+  @Roles(RolUsuario.ADMIN, RolUsuario.EMPLEADO)
+  @ApiOkResponse({ type: PedidoDto })
+  confirmar(@CurrentUser() user: AuthUser, @Param('id', ParseIntPipe) id: number) {
+    return this.pedidosService.confirmarPedido(id, user.sub);
+  }
+
+  @Patch(':id/entregar')
+  @Roles(RolUsuario.ADMIN, RolUsuario.EMPLEADO)
+  @ApiOkResponse({ type: PedidoDto })
+  entregar(@Param('id', ParseIntPipe) id: number) {
+    return this.pedidosService.entregarPedido(id);
+  }
 }

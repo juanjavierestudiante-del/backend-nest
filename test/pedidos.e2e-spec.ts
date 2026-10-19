@@ -104,6 +104,13 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     return carrito.idCarrito;
   }
 
+  async function vaciarCarrito(idUsuario: number) {
+    const carrito = await prisma.carrito.findUnique({ where: { idUsuario } });
+    if (carrito) {
+      await prisma.carritoDetalle.deleteMany({ where: { idCarrito: carrito.idCarrito } });
+    }
+  }
+
   let pedidos: PedidosService;
 
   /** Inserts an order (with one line) directly, to seed states the service
@@ -690,5 +697,151 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
       .get('/pedidos?limit=1000')
       .set('Authorization', `Bearer ${tokenAdmin}`)
       .expect(400);
+  });
+
+  // ---- PATCH /pedidos/:id/confirmar y /entregar (PASO 5) ----
+
+  it('confirmar/entregar sin token => 401', async () => {
+    await http.patch('/pedidos/1/confirmar').expect(401);
+    await http.patch('/pedidos/1/entregar').expect(401);
+  });
+
+  it('confirmar/entregar como CLIENTE => 403', async () => {
+    await http
+      .patch('/pedidos/1/confirmar')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .expect(403);
+    await http
+      .patch('/pedidos/1/entregar')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .expect(403);
+  });
+
+  it('confirmar/entregar con id no numérico => 400 (ParseIntPipe)', async () => {
+    await http
+      .patch('/pedidos/abc/confirmar')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(400);
+    await http
+      .patch('/pedidos/abc/entregar')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(400);
+  });
+
+  it('confirmar/entregar un id inexistente => 404', async () => {
+    await http
+      .patch('/pedidos/999999999/confirmar')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(404);
+    await http
+      .patch('/pedidos/999999999/entregar')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(404);
+  });
+
+  it('flujo completo: crear -> confirmar (ADMIN) -> entregar -> leer (ADMIN)', async () => {
+    await fijarStock(10);
+    await vaciarCarrito(clienteA.id_usuario);
+    await ponerEnCarrito(clienteA.id_usuario, [
+      { idVariante: varianteId, idPresentacion: presentacionId, cantidad: 1 },
+    ]);
+
+    const creado = await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send(datosPedido)
+      .expect(201);
+    const idPedido: number = creado.body.idPedido;
+    expect(creado.body.estado).toBe('PENDIENTE');
+
+    const confirmado = await http
+      .patch(`/pedidos/${idPedido}/confirmar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(200);
+    expect(confirmado.body.estado).toBe('CONFIRMADO');
+    expect(confirmado.body.idUsuarioConfirmo).toBe(admin.id_usuario);
+    expect(await stockDe()).toBe(9);
+
+    const detalles = await prisma.pedidoDetalle.findMany({ where: { idPedido } });
+    const movs = await prisma.movimientoInventario.findMany({
+      where: { idPedidoDetalle: { in: detalles.map((d) => d.idDetalle) } },
+    });
+    expect(movs).toHaveLength(1);
+    expect(movs[0].tipo).toBe('Venta');
+    expect(movs[0].idUsuario).toBe(admin.id_usuario);
+    expect(movs[0].cantidad).toBe(-1);
+
+    const entregado = await http
+      .patch(`/pedidos/${idPedido}/entregar`)
+      .set('Authorization', `Bearer ${tokenEmpleado}`)
+      .expect(200);
+    expect(entregado.body.estado).toBe('ENTREGADO');
+    expect(entregado.body.fechaEntrega).not.toBeNull();
+
+    const leido = await http
+      .get(`/pedidos/${idPedido}`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(200);
+    expect(leido.body.estado).toBe('ENTREGADO');
+    expect(leido.body.fechaEntrega).not.toBeNull();
+  });
+
+  it('confirmar un CONFIRMADO o CANCELADO => 409', async () => {
+    const confirmado = await insertarPedido(clienteA.id_usuario, {
+      estado: EstadoPedido.CONFIRMADO,
+      idUsuarioConfirmo: admin.id_usuario,
+    });
+    await http
+      .patch(`/pedidos/${confirmado.idPedido}/confirmar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(409);
+
+    const cancelado = await insertarPedido(clienteA.id_usuario, {
+      estado: EstadoPedido.CANCELADO,
+    });
+    await http
+      .patch(`/pedidos/${cancelado.idPedido}/confirmar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(409);
+  });
+
+  it('entregar un PENDIENTE o ENTREGADO => 409', async () => {
+    const pendiente = await insertarPedido(clienteA.id_usuario);
+    await http
+      .patch(`/pedidos/${pendiente.idPedido}/entregar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(409);
+
+    const entregado = await insertarPedido(clienteA.id_usuario, {
+      estado: EstadoPedido.ENTREGADO,
+    });
+    await http
+      .patch(`/pedidos/${entregado.idPedido}/entregar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(409);
+  });
+
+  it('stock insuficiente al confirmar => 400 y el pedido sigue PENDIENTE', async () => {
+    await fijarStock(0);
+    const pedido = await insertarPedido(clienteA.id_usuario, { cantidad: 1 });
+
+    const res = await http
+      .patch(`/pedidos/${pedido.idPedido}/confirmar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(400);
+    expect(String(res.body.message)).toMatch(/stock insuficiente/i);
+
+    const recargado = await prisma.pedido.findUniqueOrThrow({
+      where: { idPedido: pedido.idPedido },
+    });
+    expect(recargado.estado).toBe('PENDIENTE');
+
+    const detalles = await prisma.pedidoDetalle.findMany({
+      where: { idPedido: pedido.idPedido },
+    });
+    const movs = await prisma.movimientoInventario.findMany({
+      where: { idPedidoDetalle: { in: detalles.map((d) => d.idDetalle) } },
+    });
+    expect(movs).toHaveLength(0);
   });
 });
