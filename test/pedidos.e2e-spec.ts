@@ -39,13 +39,19 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
   let tokenClienteA = '';
   let tokenClienteB = '';
   let tokenAdmin = '';
+  let tokenEmpleado = '';
 
   let clienteA: { id_usuario: number; email: string; rol: RolUsuario };
   let clienteB: { id_usuario: number; email: string; rol: RolUsuario };
   let admin: { id_usuario: number; email: string; rol: RolUsuario };
+  let empleado: { id_usuario: number; email: string; rol: RolUsuario };
 
   const pedidosA: number[] = [];
   let pedidoB = 0;
+
+  const PRECIO_UNIDAD = '10.0000';
+  let presentacionId = 0;
+  let varianteId = 0;
 
   async function crearUsuario(nombre: string, rol: RolUsuario) {
     return prisma.usuario.create({
@@ -74,6 +80,28 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     });
   }
 
+  async function ponerEnCarrito(
+    idUsuario: number,
+    items: { idVariante: number; idPresentacion: number; cantidad: number }[],
+  ) {
+    const carrito = await prisma.carrito.upsert({
+      where: { idUsuario },
+      create: { idUsuario },
+      update: {},
+    });
+    for (const item of items) {
+      await prisma.carritoDetalle.create({
+        data: {
+          idCarrito: carrito.idCarrito,
+          idVariante: item.idVariante,
+          idPresentacion: item.idPresentacion,
+          cantidad: item.cantidad,
+        },
+      });
+    }
+    return carrito.idCarrito;
+  }
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_URL as string;
     process.env.DIRECT_URL = TEST_URL as string;
@@ -97,6 +125,7 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     clienteA = await crearUsuario('ClienteA', RolUsuario.CLIENTE);
     clienteB = await crearUsuario('ClienteB', RolUsuario.CLIENTE);
     admin = await crearUsuario('Admin', RolUsuario.ADMIN);
+    empleado = await crearUsuario('Empleado', RolUsuario.EMPLEADO);
 
     pedidosA.push((await crearPedido(clienteA.id_usuario)).idPedido);
     pedidosA.push((await crearPedido(clienteA.id_usuario)).idPedido);
@@ -111,6 +140,62 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
       })
     ).idPedido;
 
+    // Minimal active catalog for the POST /pedidos test: one category, one
+    // product (activates once it has an active presentation + price), one
+    // presentation, one price and one variant (its inventory row is created by
+    // trigger; stock is irrelevant here because creating an order never
+    // touches stock).
+    const categoria = await prisma.categoria.create({
+      data: { nombre: `Cat ${sufijo}`, slug: `cat-${sufijo}` },
+    });
+    const producto = await prisma.producto.create({
+      data: {
+        idCategoria: categoria.idCategoria,
+        nombre: `Prod ${sufijo}`,
+        slug: `prod-${sufijo}`,
+      },
+    });
+    // id_lista_principal is set by an AFTER INSERT trigger: re-read the row.
+    const productoFull = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: producto.idProducto },
+    });
+    const presentacion = await prisma.$transaction(async (tx) => {
+      // The "principal list must price every active presentation" constraint
+      // trigger is deferred inside the transaction, so past and price are
+      // created together.
+      const pres = await tx.presentacion.create({
+        data: {
+          idProducto: producto.idProducto,
+          nombre: 'Unidad',
+          unidadesReferencia: 1,
+          salto: 1,
+          minimo: 1,
+          principal: true,
+        },
+      });
+      await tx.precioPresentacion.create({
+        data: {
+          idListaPrecio: productoFull.idListaPrincipal!,
+          idPresentacion: pres.idPresentacion,
+          precioUnitario: PRECIO_UNIDAD,
+        },
+      });
+      return pres;
+    });
+    presentacionId = presentacion.idPresentacion;
+    // The product trigger already created the single variant (and its
+    // inventory) because it has no principal attribute; reuse it.
+    varianteId = (
+      await prisma.productoVariante.findFirstOrThrow({
+        where: { idProducto: producto.idProducto },
+        select: { idVariante: true },
+      })
+    ).idVariante;
+    await prisma.producto.update({
+      where: { idProducto: producto.idProducto },
+      data: { estado: 'Activo' },
+    });
+
     tokenClienteA = jwt.sign({
       sub: clienteA.id_usuario,
       email: clienteA.email,
@@ -122,6 +207,11 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
       role: clienteB.rol,
     });
     tokenAdmin = jwt.sign({ sub: admin.id_usuario, email: admin.email, role: admin.rol });
+    tokenEmpleado = jwt.sign({
+      sub: empleado.id_usuario,
+      email: empleado.email,
+      role: empleado.rol,
+    });
   });
 
   afterAll(async () => {
@@ -204,5 +294,64 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
       expect(body).not.toContain(clienteB.email);
       expect(body).not.toContain(tokenClienteB);
     }
+  });
+
+  // ---- POST /pedidos ----
+  const datosPedido = { nombreContacto: 'Cliente Test', telefonoContacto: '70000000' };
+
+  it('POST /pedidos sin token => 401', async () => {
+    await http.post('/pedidos').send(datosPedido).expect(401);
+  });
+
+  it('POST /pedidos como ADMIN o EMPLEADO => 403', async () => {
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .send(datosPedido)
+      .expect(403);
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenEmpleado}`)
+      .send(datosPedido)
+      .expect(403);
+  });
+
+  it('POST /pedidos rechaza un idUsuario en el body => 400', async () => {
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send({ ...datosPedido, idUsuario: clienteB.id_usuario })
+      .expect(400);
+  });
+
+  it('POST /pedidos con carrito vacío => 400', async () => {
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteB}`)
+      .send(datosPedido)
+      .expect(400);
+  });
+
+  it('POST /pedidos con carrito válido => 201, total correcto y carrito vaciado', async () => {
+    const idCarrito = await ponerEnCarrito(clienteA.id_usuario, [
+      { idVariante: varianteId, idPresentacion: presentacionId, cantidad: 3 },
+    ]);
+
+    const res = await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send(datosPedido)
+      .expect(201);
+
+    expect(res.body.estado).toBe('PENDIENTE');
+    // 3 x 10.00 = 30.00, already a multiple of the 0.10 rounding step.
+    expect(Number(res.body.total)).toBe(30);
+    expect(res.body.items).toHaveLength(1);
+    expect(Number(res.body.items[0].precioUnitario)).toBe(10);
+
+    expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(0);
+    expect(
+      await prisma.pedido.count({ where: { idPedido: res.body.idPedido, idUsuario: clienteA.id_usuario } }),
+    ).toBe(1);
   });
 });

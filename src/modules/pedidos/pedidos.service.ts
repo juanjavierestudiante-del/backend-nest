@@ -310,10 +310,13 @@ export class PedidosService {
       // The cart is the only place where hard delete is allowed.
       await tx.carritoDetalle.deleteMany({ where: { idCarrito: carrito.idCarrito } });
 
-      return tx.pedido.findUniqueOrThrow({
+      const creado = await tx.pedido.findUniqueOrThrow({
         where: { idPedido: pedido.idPedido },
         include: { items: true },
       });
+      // The creator is the CLIENTE ownering the cart; hide the (null) confirmer
+      // so the shape matches the read endpoints.
+      return mapearDetalle(creado, true);
     }, this.txOptions);
   }
 
