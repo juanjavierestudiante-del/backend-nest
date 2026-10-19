@@ -90,6 +90,12 @@ pnpm exec prisma generate                      # regenerar cliente
 - Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
 
 ## Pendientes
+- **Reducir sentencias en `registrarMovimientoManual`**: que el `SELECT … FOR UPDATE` devuelva el stock (evita relectura de `inventario`) y no releer el `movimiento` ni el `usuario` recién escritos.
+- **Mover `InventarioService` a `src/modules/inventario/`**: hoy vive en `pedidos/` por ser compartido con el flujo de pedidos; separarlo cuando el módulo de inventario deje de depender de `PedidosModule`.
+- **Filtro global de excepciones**: mapear errores de Prisma y `P0001` (triggers) a respuestas HTTP consistentes.
+- **DTOs de salida para Swagger**: completar los `@ApiResponse` de todos los endpoints con sus DTOs de salida.
+- **Índices por medición**: añadir índices solo tras medir con `EXPLAIN ANALYZE` (p. ej. `pedido(estado, fecha_creacion)`); no crearlos a ciegas.
+- **Carrito creado al registrarse**: crear la fila de `Carrito` al dar de alta al usuario, en lugar de depender del `upsert` del primer `POST /pedidos`.
 - **Job de limpieza de refresh tokens expirados**: añadir una tarea programada que borre (o marque) filas de `RefreshToken` con `expiresAt` en el pasado y `revokedAt` no nulo, para evitar crecimiento indefinido de la tabla.
 - **Endpoint de cambio de contraseña**: exponer `POST /auth/password` (autenticado) que verifique la contraseña actual, aplique Argon2 a la nueva y revoque todos los refresh tokens del usuario.
 - **Probar la cookie `SameSite=None` en Safari antes de lanzar**: validar el flujo de refresh en Safari/iOS cuando frontend y backend están en dominios separados (`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true`); Safari puede bloquear cookies httpOnly cross-site.
