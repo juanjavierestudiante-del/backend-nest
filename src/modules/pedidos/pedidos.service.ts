@@ -504,23 +504,43 @@ export class PedidosService {
   }
 
   /**
-   * Cancels a PENDIENTE or CONFIRMADO order. A CONFIRMADO order returns its
-   * stock with ReversionCancelacion movements charged to the actor. An
-   * ENTREGADO order cannot be cancelled (rule 20). The transition is
-   * conditional, so a concurrent confirm cannot be cancelled twice.
+   * Cancels an order. A CONFIRMADO order returns its stock with
+   * ReversionCancelacion movements charged to the actor. An ENTREGADO order
+   * cannot be cancelled (rule 20).
+   *
+   * Role rules live here, not in @Roles: CLIENTE (soloPendiente) may only
+   * cancel their own order while PENDIENTE, and that restriction is enforced
+   * INSIDE the conditional update rather than as a prior check, so a
+   * concurrent confirmation cannot be cancelled twice. ADMIN/EMPLEADO may
+   * cancel any PENDIENTE or CONFIRMADO order.
    */
-  async cancelarPedido(idPedido: number, idActor: number, dto: CancelarPedidoDto) {
+  async cancelarPedido(
+    idPedido: number,
+    idActor: number,
+    dto: CancelarPedidoDto,
+    opciones: { soloPendiente?: boolean } = {},
+  ): Promise<PedidoDto> {
+    const soloPendiente = opciones.soloPendiente ?? false;
+
     return this.prisma.$transaction(async (tx) => {
       const pedido = await tx.pedido.findUnique({
         where: { idPedido },
         include: { items: true },
       });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-      if (pedido.estado === EstadoPedido.ENTREGADO) {
-        throw new ConflictException('Un pedido entregado no puede cancelarse.');
+
+      if (soloPendiente && pedido.idUsuario !== idActor) {
+        // A foreign id is reported as 404 so the endpoint does not leak which
+        // orders exist.
+        throw new NotFoundException('Pedido no encontrado.');
       }
-      if (pedido.estado === EstadoPedido.CANCELADO) {
-        throw new ConflictException('El pedido ya está cancelado.');
+      if (!soloPendiente) {
+        if (pedido.estado === EstadoPedido.ENTREGADO) {
+          throw new ConflictException('Un pedido entregado no puede cancelarse.');
+        }
+        if (pedido.estado === EstadoPedido.CANCELADO) {
+          throw new ConflictException('El pedido ya está cancelado.');
+        }
       }
 
       const cancelData = {
@@ -529,9 +549,8 @@ export class PedidosService {
         motivoCancelacion: dto.motivo ?? null,
       };
 
-      // Conditional transition decides the path: PENDIENTE (no stock to revert)
-      // or CONFIRMADO (revert). The second attempt covers a concurrent confirm
-      // that landed between the read above and this point.
+      // The conditional transition decides the path: PENDIENTE (no stock to
+      // revert) or, for ADMIN/EMPLEADO only, CONFIRMADO (revert).
       const desdePendiente = await tx.pedido.updateMany({
         where: { idPedido, estado: EstadoPedido.PENDIENTE },
         data: cancelData,
@@ -539,6 +558,13 @@ export class PedidosService {
 
       let revertirStock = false;
       if (desdePendiente.count === 0) {
+        if (soloPendiente) {
+          // The client's order is no longer PENDIENTE; never try the
+          // CONFIRMADO path for a client.
+          throw new ConflictException(
+            'Solo puedes cancelar pedidos pendientes; este pedido ya no está pendiente.',
+          );
+        }
         const desdeConfirmado = await tx.pedido.updateMany({
           where: { idPedido, estado: EstadoPedido.CONFIRMADO },
           data: cancelData,
@@ -600,7 +626,11 @@ export class PedidosService {
         }
       }
 
-      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+      const cancelado = await tx.pedido.findUniqueOrThrow({
+        where: { idPedido },
+        select: DETALLE_SELECT,
+      });
+      return mapearDetalle(cancelado, soloPendiente);
     }, this.txOptions);
   }
 

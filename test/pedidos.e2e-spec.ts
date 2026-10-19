@@ -5,6 +5,7 @@ import { ThrottlerStorage } from '@nestjs/throttler';
 import { EstadoPedido, Prisma, RolUsuario } from '@prisma/client';
 import request from 'supertest';
 import { configureApp } from '../src/app.setup.js';
+import { PedidosService } from '../src/modules/pedidos/pedidos.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
 /**
@@ -103,6 +104,73 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     return carrito.idCarrito;
   }
 
+  let pedidos: PedidosService;
+
+  /** Inserts an order (with one line) directly, to seed states the service
+   * would refuse or that have no HTTP endpoint yet (CONFIRMADO/ENTREGADO). */
+  async function insertarPedido(
+    idUsuario: number,
+    opts: {
+      cantidad?: number;
+      estado?: EstadoPedido;
+      idUsuarioConfirmo?: number;
+    } = {},
+  ) {
+    const cantidad = opts.cantidad ?? 2;
+    const presentacion = await prisma.presentacion.findUniqueOrThrow({
+      where: { idPresentacion: presentacionId },
+    });
+    const variante = await prisma.productoVariante.findUniqueOrThrow({
+      where: { idVariante: varianteId },
+      include: { listaPrecio: true },
+    });
+    const producto = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: presentacion.idProducto },
+    });
+    // A trigger enforces total == sum(total_linea); price is 10.00/unit.
+    const totalLinea = (cantidad * 10).toFixed(2);
+    return prisma.pedido.create({
+      data: {
+        idUsuario,
+        estado: opts.estado ?? EstadoPedido.PENDIENTE,
+        total: totalLinea,
+        nombreContacto: 'Contacto',
+        telefonoContacto: '70000000',
+        idUsuarioConfirmo: opts.idUsuarioConfirmo ?? null,
+        fechaConfirmacion: opts.idUsuarioConfirmo ? new Date() : null,
+        items: {
+          create: [
+            {
+              idVariante: varianteId,
+              idPresentacion: presentacionId,
+              idListaPrecio: variante.idListaPrecio,
+              cantidad,
+              precioUnitario: PRECIO_UNIDAD,
+              totalLinea,
+              saltoUsado: presentacion.salto,
+              minimoUsado: presentacion.minimo,
+              presentacionNombre: presentacion.nombre,
+              listaPrecioNombre: variante.listaPrecio.nombre,
+              nombreProductoSnapshot: producto.nombre,
+              skuSnapshot: variante.sku,
+            },
+          ],
+        },
+      },
+      include: { items: true },
+    });
+  }
+
+  function fijarStock(stock: number) {
+    return prisma.inventario.update({ where: { idVariante: varianteId }, data: { stockActual: stock } });
+  }
+
+  async function stockDe() {
+    return (
+      await prisma.inventario.findUniqueOrThrow({ where: { idVariante: varianteId } })
+    ).stockActual;
+  }
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_URL as string;
     process.env.DIRECT_URL = TEST_URL as string;
@@ -121,6 +189,7 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     await app.init();
     http = request(app.getHttpServer());
     prisma = app.get(PrismaService);
+    pedidos = app.get(PedidosService);
     jwt = new JwtService({ secret: JWT_SECRET });
 
     clienteA = await crearUsuario('ClienteA', RolUsuario.CLIENTE);
@@ -409,4 +478,145 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     expect(await prisma.pedido.count({ where: { idUsuario: clienteA.id_usuario } })).toBe(antes);
     expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(1);
   });
+
+  // ---- PATCH /pedidos/:id/cancelar ----
+  it('PATCH /pedidos/:id/cancelar sin token => 401', async () => {
+    await http.patch('/pedidos/1/cancelar').send({}).expect(401);
+  });
+
+  it('PATCH /pedidos/abc/cancelar => 400 (ParseIntPipe)', async () => {
+    await http
+      .patch('/pedidos/abc/cancelar')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .send({})
+      .expect(400);
+  });
+
+  it('CLIENTE cancela su pedido PENDIENTE => 200', async () => {
+    const pedido = await insertarPedido(clienteA.id_usuario);
+    const res = await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send({ motivo: 'ya no lo quiero' })
+      .expect(200);
+    expect(res.body.estado).toBe('CANCELADO');
+    expect(res.body.motivoCancelacion).toBe('ya no lo quiero');
+    // CLIENTE does not see who confirmed it.
+    expect(res.body.idUsuarioConfirmo).toBeNull();
+  });
+
+  it('CLIENTE cancela el pedido de otro => 404', async () => {
+    const pedido = await insertarPedido(clienteB.id_usuario);
+    await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send({})
+      .expect(404);
+  });
+
+  it('CLIENTE cancela su pedido CONFIRMADO => 409 y nada cambia', async () => {
+    await fijarStock(9);
+    const pedido = await insertarPedido(clienteA.id_usuario, {
+      estado: EstadoPedido.CONFIRMADO,
+      idUsuarioConfirmo: admin.id_usuario,
+    });
+    const antes = await stockDe();
+    const res = await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send({})
+      .expect(409);
+    expect(String(res.body.message)).toMatch(/solo puedes cancelar pedidos pendientes/i);
+    const recargado = await prisma.pedido.findUniqueOrThrow({ where: { idPedido: pedido.idPedido } });
+    expect(recargado.estado).toBe('CONFIRMADO');
+    expect(await stockDe()).toBe(antes);
+  });
+
+  it('ADMIN cancela un CONFIRMADO: 200, stock repuesto y ReversionCancelacion del admin', async () => {
+    await fijarStock(5);
+    const pedido = await insertarPedido(clienteA.id_usuario, {
+      cantidad: 2,
+      estado: EstadoPedido.CONFIRMADO,
+      idUsuarioConfirmo: admin.id_usuario,
+    });
+    const res = await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .send({ motivo: 'prueba admin' })
+      .expect(200);
+    expect(res.body.estado).toBe('CANCELADO');
+    expect(await stockDe()).toBe(7);
+
+    const movs = await prisma.movimientoInventario.findMany({
+      where: { idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) } },
+    });
+    expect(movs).toHaveLength(1);
+    expect(movs[0].tipo).toBe('ReversionCancelacion');
+    expect(movs[0].idUsuario).toBe(admin.id_usuario);
+    expect(movs[0].cantidad).toBe(2);
+  });
+
+  it('ADMIN cancela un ENTREGADO => 409', async () => {
+    const pedido = await insertarPedido(clienteA.id_usuario, { estado: EstadoPedido.ENTREGADO });
+    await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .send({})
+      .expect(409);
+  });
+
+  it('ADMIN cancela uno ya CANCELADO => 409', async () => {
+    const pedido = await insertarPedido(clienteA.id_usuario, { estado: EstadoPedido.CANCELADO });
+    await http
+      .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .send({})
+      .expect(409);
+  });
+
+  it(
+    'carrera: cliente cancela y admin confirma el mismo pedido a la vez (5 iteraciones)',
+    async () => {
+      for (let iteracion = 0; iteracion < 5; iteracion++) {
+        await fijarStock(10);
+        const pedido = await insertarPedido(clienteA.id_usuario, { cantidad: 2 });
+        const stockAntes = await stockDe();
+
+        const [cancelRes, confirmRes] = await Promise.allSettled([
+          http
+            .patch(`/pedidos/${pedido.idPedido}/cancelar`)
+            .set('Authorization', `Bearer ${tokenClienteA}`)
+            .send({}),
+          pedidos.confirmarPedido(pedido.idPedido, admin.id_usuario),
+        ]);
+
+        const final = await prisma.pedido.findUniqueOrThrow({
+          where: { idPedido: pedido.idPedido },
+        });
+        const movs = await prisma.movimientoInventario.findMany({
+          where: { idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) } },
+        });
+        // supertest always resolves; assert its HTTP status.
+        const cancelStatus = (cancelRes as PromiseFulfilledResult<{ status: number }>).value
+          .status;
+
+        expect(['CONFIRMADO', 'CANCELADO']).toContain(final.estado);
+        if (final.estado === 'CONFIRMADO') {
+          // Confirmation won: client got 409 and stock was discounted once.
+          expect(cancelStatus).toBe(409);
+          expect(confirmRes.status).toBe('fulfilled');
+          expect(await stockDe()).toBe(stockAntes - 2);
+          expect(movs.filter((m) => m.tipo === 'Venta')).toHaveLength(1);
+          expect(movs).toHaveLength(1);
+        } else {
+          // Cancellation won: confirmation got 409 and stock did not change.
+          expect(cancelStatus).toBe(200);
+          expect(confirmRes.status).toBe('rejected');
+          expect(await stockDe()).toBe(stockAntes);
+          expect(movs).toHaveLength(0);
+        }
+      }
+    },
+    180_000,
+  );
 });
