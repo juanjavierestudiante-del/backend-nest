@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { MetodoEntrega, PrismaClient, TipoMovimiento } from '@prisma/client';
 import { PrismaNeon } from '@prisma/adapter-neon';
@@ -158,6 +159,8 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
         PedidosService,
         InventarioService,
         { provide: PrismaService, useValue: prisma },
+        // The services read transaction limits from config; the default is fine.
+        { provide: ConfigService, useValue: { get: (_clave: string, porDefecto: unknown) => porDefecto } },
       ],
     }).compile();
     pedidos = moduleRef.get(PedidosService);
@@ -363,7 +366,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     ]);
     const stockAntes = await stockDe(varBurbujaRojo.idVariante);
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'prueba' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'prueba' });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(cancelado.motivoCancelacion).toBe('prueba');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
@@ -377,7 +380,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     await pedidos.confirmarPedido(pedido.idPedido, empleadoId);
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes - 3);
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'arrepentido' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'arrepentido' });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
 
@@ -398,7 +401,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     expect(entregado.estado).toBe('ENTREGADO');
     expect(entregado.fechaEntrega).not.toBeNull();
 
-    await expect(pedidos.cancelarPedido(pedido.idPedido, {})).rejects.toThrow(/entregado/);
+    await expect(pedidos.cancelarPedido(pedido.idPedido, empleadoId, {})).rejects.toThrow(/entregado/);
   });
 
   it('rechaza crear un pedido con el carrito vacío', async () => {
@@ -458,7 +461,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     });
     expect(inactiva.estado).toBe('Inactivo');
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'variante inactiva' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'variante inactiva' });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
 
@@ -490,7 +493,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     });
     expect(varianteCascada.estado).toBe('Inactivo');
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, { motivo: 'producto inactivo' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'producto inactivo' });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varFoilAzul.idVariante)).toBe(stockAntes);
 
@@ -503,4 +506,135 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     expect(reversion).toHaveLength(1);
     expect(reversion[0].cantidad).toBe(100);
   });
+
+  // ---- Concurrency ----
+  // Two writers may collide on the same rows; Postgres can surface a transient
+  // write conflict / transaction timeout. A domain conflict (ConflictException)
+  // is deterministic and must never be retried.
+  const CODIGOS_REINTENTO = new Set(['P2034', 'P2028']);
+  async function conReintento<T>(fn: () => Promise<T>, intentos = 3): Promise<T> {
+    let ultimo: unknown;
+    for (let i = 0; i < intentos; i++) {
+      try {
+        return await fn();
+      } catch (error) {
+        const codigo = (error as { code?: string }).code;
+        if (codigo && CODIGOS_REINTENTO.has(codigo)) {
+          ultimo = error;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw ultimo;
+  }
+
+  // Every stock change is recorded as a movement, so the cached stock must
+  // always equal the sum of movements for that variant.
+  async function stockEsConsistente(idVariante: number) {
+    const suma = await prisma.movimientoInventario.aggregate({
+      where: { idVariante },
+      _sum: { cantidad: true },
+    });
+    return (await stockDe(idVariante)) === (suma._sum.cantidad ?? 0);
+  }
+
+  it('dos confirmaciones simultáneas del mismo pedido: solo una gana', async () => {
+    await ingresarStock(varBurbujaDorado.idVariante, 20);
+    const pedido = await crearPedidoCon([
+      { idVariante: varBurbujaDorado.idVariante, idPresentacion: burbujaUnidad, cantidad: 5 },
+    ]);
+    const stockAntes = await stockDe(varBurbujaDorado.idVariante);
+
+    const resultados = await Promise.allSettled([
+      conReintento(() => pedidos.confirmarPedido(pedido.idPedido, empleadoId)),
+      conReintento(() => pedidos.confirmarPedido(pedido.idPedido, empleadoId)),
+    ]);
+    const exitos = resultados.filter((r) => r.status === 'fulfilled');
+
+    expect(exitos).toHaveLength(1);
+    expect(resultados.filter((r) => r.status === 'rejected')).toHaveLength(1);
+
+    const recargado = await prisma.pedido.findUniqueOrThrow({
+      where: { idPedido: pedido.idPedido },
+    });
+    expect(recargado.estado).toBe('CONFIRMADO');
+    expect(await stockDe(varBurbujaDorado.idVariante)).toBe(stockAntes - 5);
+
+    const ventas = await prisma.movimientoInventario.findMany({
+      where: { idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) }, tipo: 'Venta' },
+    });
+    expect(ventas).toHaveLength(1);
+    expect(ventas[0].cantidad).toBe(-5);
+    expect(await stockEsConsistente(varBurbujaDorado.idVariante)).toBe(true);
+  });
+
+  it('dos pedidos compiten por la misma variante con stock para uno solo', async () => {
+    // varBurbujaAzul keeps stock 1: each order asks for exactly 1.
+    const stockAntes = await stockDe(varBurbujaAzul.idVariante);
+    const pedidoA = await crearPedidoCon([
+      { idVariante: varBurbujaAzul.idVariante, idPresentacion: burbujaUnidad, cantidad: 1 },
+    ]);
+    const pedidoB = await crearPedidoCon([
+      { idVariante: varBurbujaAzul.idVariante, idPresentacion: burbujaUnidad, cantidad: 1 },
+    ]);
+
+    const resultados = await Promise.allSettled([
+      conReintento(() => pedidos.confirmarPedido(pedidoA.idPedido, empleadoId)),
+      conReintento(() => pedidos.confirmarPedido(pedidoB.idPedido, empleadoId)),
+    ]);
+    expect(resultados.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const fallo = resultados.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(String(fallo.reason?.message ?? fallo.reason)).toMatch(/Stock insuficiente/);
+
+    const stockFinal = await stockDe(varBurbujaAzul.idVariante);
+    expect(stockFinal).toBeGreaterThanOrEqual(0);
+    expect(stockFinal).toBe(stockAntes - 1);
+
+    const estados = await prisma.pedido.findMany({
+      where: { idPedido: { in: [pedidoA.idPedido, pedidoB.idPedido] } },
+      select: { estado: true },
+    });
+    expect(estados.filter((p) => p.estado === 'CONFIRMADO')).toHaveLength(1);
+    expect(estados.filter((p) => p.estado === 'PENDIENTE')).toHaveLength(1);
+    expect(await stockEsConsistente(varBurbujaAzul.idVariante)).toBe(true);
+  });
+
+  it('confirmar y cancelar el mismo pedido a la vez: el estado final es coherente', async () => {
+    await ingresarStock(varBurbujaDorado.idVariante, 10);
+    const pedido = await crearPedidoCon([
+      { idVariante: varBurbujaDorado.idVariante, idPresentacion: burbujaUnidad, cantidad: 2 },
+    ]);
+    const stockAntes = await stockDe(varBurbujaDorado.idVariante);
+
+    const resultados = await Promise.allSettled([
+      conReintento(() => pedidos.confirmarPedido(pedido.idPedido, empleadoId)),
+      conReintento(() => pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'carrera' })),
+    ]);
+    expect(resultados.some((r) => r.status === 'fulfilled')).toBe(true);
+
+    const final = await prisma.pedido.findUniqueOrThrow({ where: { idPedido: pedido.idPedido } });
+    const ventas = await prisma.movimientoInventario.count({
+      where: { idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) }, tipo: 'Venta' },
+    });
+    const reversiones = await prisma.movimientoInventario.count({
+      where: {
+        idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) },
+        tipo: 'ReversionCancelacion',
+      },
+    });
+
+    if (final.estado === 'CONFIRMADO') {
+      expect(await stockDe(varBurbujaDorado.idVariante)).toBe(stockAntes - 2);
+      expect(ventas).toBe(1);
+      expect(reversiones).toBe(0);
+    } else {
+      expect(final.estado).toBe('CANCELADO');
+      // Either cancelled from PENDIENTE (no movements) or confirmed-then-cancelled.
+      expect(await stockDe(varBurbujaDorado.idVariante)).toBe(stockAntes);
+      expect(ventas).toBe(reversiones);
+    }
+    expect(await stockEsConsistente(varBurbujaDorado.idVariante)).toBe(true);
+  });
 });
+

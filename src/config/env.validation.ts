@@ -83,6 +83,17 @@ export class EnvironmentVariables {
   @Type(() => Number)
   @IsInt()
   TRUST_PROXY?: number;
+
+  // Interactive-transaction limits for the order/inventory services (ms).
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  PRISMA_TX_TIMEOUT_MS?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  PRISMA_TX_MAX_WAIT_MS?: number;
 }
 
 export function validateEnv(config: Record<string, unknown>): EnvironmentVariables {

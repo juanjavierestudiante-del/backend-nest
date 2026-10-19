@@ -4,24 +4,62 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { MetodoEntrega, Prisma, TipoMovimiento, type PedidoDetalle } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
+import {
+  EstadoPedido,
+  MetodoEntrega,
+  Prisma,
+  TipoMovimiento,
+  type PedidoDetalle,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from './dinero.util.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
 import { CrearPedidoDto } from './dto/crear-pedido.dto.js';
 
-type LineaPedido = Prisma.PedidoDetalleGetPayload<{
-  include: { variante: true; presentacion: true };
-}>;
-
-interface GrupoVariante {
-  cantidad: number;
-  lineas: LineaPedido[];
-}
+const DEFAULT_TX_TIMEOUT_MS = 15_000;
+const DEFAULT_TX_MAX_WAIT_MS = 10_000;
 
 @Injectable()
 export class PedidosService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly txTimeoutMs: number;
+  private readonly txMaxWaitMs: number;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    config: ConfigService,
+  ) {
+    this.txTimeoutMs = Number(
+      config.get<string>('PRISMA_TX_TIMEOUT_MS', String(DEFAULT_TX_TIMEOUT_MS)),
+    );
+    this.txMaxWaitMs = Number(
+      config.get<string>('PRISMA_TX_MAX_WAIT_MS', String(DEFAULT_TX_MAX_WAIT_MS)),
+    );
+  }
+
+  private get txOptions(): { timeout: number; maxWait: number } {
+    return { timeout: this.txTimeoutMs, maxWait: this.txMaxWaitMs };
+  }
+
+  /**
+   * Locks the inventory rows of the given variants inside the current
+   * transaction, ordered by id_variante. This serializes concurrent stock
+   * writers so a read-then-write cannot lose an update, and the stable order
+   * keeps two transactions from deadlocking each other.
+   */
+  private async lockInventario(
+    tx: Prisma.TransactionClient,
+    idVariantes: number[],
+  ): Promise<void> {
+    const ids = [...new Set(idVariantes)].sort((a, b) => a - b);
+    if (ids.length === 0) return;
+    await tx.$queryRaw(Prisma.sql`
+      SELECT id_variante FROM inventario
+      WHERE id_variante IN (${Prisma.join(ids)})
+      ORDER BY id_variante
+      FOR UPDATE
+    `);
+  }
 
   /**
    * Creates a PENDIENTE order from the user's cart. Stock is NOT touched here
@@ -66,6 +104,25 @@ export class PedidosService {
         throw new BadRequestException('Debes indicar la dirección de delivery.');
       }
 
+      // One query for every (lista, presentacion) pair instead of one per line.
+      const precios = await tx.precioPresentacion.findMany({
+        where: {
+          OR: carrito.items.map((item) => ({
+            idListaPrecio: item.variante.idListaPrecio,
+            idPresentacion: item.presentacion.idPresentacion,
+          })),
+        },
+        select: {
+          idListaPrecio: true,
+          idPresentacion: true,
+          precioUnitario: true,
+          estado: true,
+        },
+      });
+      const precioPor = new Map(
+        precios.map((p) => [`${p.idListaPrecio}:${p.idPresentacion}`, p]),
+      );
+
       const lineas: Omit<Prisma.PedidoDetalleCreateManyInput, 'idPedido'>[] = [];
       let total = new Prisma.Decimal(0);
 
@@ -86,14 +143,9 @@ export class PedidosService {
           throw new BadRequestException(`La lista ${variante.listaPrecio.nombre} no está activa.`);
         }
 
-        const precio = await tx.precioPresentacion.findUnique({
-          where: {
-            idListaPrecio_idPresentacion: {
-              idListaPrecio: variante.idListaPrecio,
-              idPresentacion: presentacion.idPresentacion,
-            },
-          },
-        });
+        const precio = precioPor.get(
+          `${variante.idListaPrecio}:${presentacion.idPresentacion}`,
+        );
         if (!precio || precio.estado !== 'Activo') {
           throw new BadRequestException(`No disponible para este color: ${presentacion.nombre}.`);
         }
@@ -148,22 +200,32 @@ export class PedidosService {
         where: { idPedido: pedido.idPedido },
         include: { items: true },
       });
-    });
+    }, this.txOptions);
   }
 
   /**
    * Confirms a PENDIENTE order: revalidates availability, minimum, step and
    * total stock per variant, then writes Venta movements and discounts stock
-   * inside a single transaction (rule 20).
+   * inside a single transaction (rule 20). The state transition is a
+   * conditional update, so only one concurrent confirmation can win.
    */
   async confirmarPedido(idPedido: number, idUsuarioConfirmo: number) {
     return this.prisma.$transaction(async (tx) => {
       const pedido = await tx.pedido.findUnique({
         where: { idPedido },
-        include: { items: { include: { variante: true, presentacion: true } } },
+        include: { items: true },
       });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-      if (pedido.estado !== 'PENDIENTE') {
+
+      const claimed = await tx.pedido.updateMany({
+        where: { idPedido, estado: EstadoPedido.PENDIENTE },
+        data: {
+          estado: EstadoPedido.CONFIRMADO,
+          idUsuarioConfirmo,
+          fechaConfirmacion: new Date(),
+        },
+      });
+      if (claimed.count !== 1) {
         throw new ConflictException(
           `El pedido está en estado ${pedido.estado} y no puede confirmarse.`,
         );
@@ -172,15 +234,44 @@ export class PedidosService {
         throw new BadRequestException('El pedido no tiene líneas.');
       }
 
-      const grupos = new Map<number, GrupoVariante>();
+      const idVariantes = [...new Set(pedido.items.map((linea) => linea.idVariante))];
+      const idPresentaciones = [...new Set(pedido.items.map((linea) => linea.idPresentacion))];
 
+      const [presentaciones, variantes, precios] = await Promise.all([
+        tx.presentacion.findMany({
+          where: { idPresentacion: { in: idPresentaciones } },
+          select: { idPresentacion: true, estado: true },
+        }),
+        tx.productoVariante.findMany({
+          where: { idVariante: { in: idVariantes } },
+          select: { idVariante: true, estado: true },
+        }),
+        tx.precioPresentacion.findMany({
+          where: {
+            OR: pedido.items.map((linea) => ({
+              idListaPrecio: linea.idListaPrecio,
+              idPresentacion: linea.idPresentacion,
+            })),
+          },
+          select: { idListaPrecio: true, idPresentacion: true, estado: true },
+        }),
+      ]);
+      const presentacionPor = new Map(presentaciones.map((p) => [p.idPresentacion, p.estado]));
+      const variantePor = new Map(variantes.map((v) => [v.idVariante, v.estado]));
+      const precioActivo = new Set(
+        precios
+          .filter((p) => p.estado === 'Activo')
+          .map((p) => `${p.idListaPrecio}:${p.idPresentacion}`),
+      );
+
+      const grupos = new Map<number, { cantidad: number; lineas: PedidoDetalle[] }>();
       for (const linea of pedido.items) {
-        if (linea.presentacion.estado !== 'Activo') {
+        if (presentacionPor.get(linea.idPresentacion) !== 'Activo') {
           throw new BadRequestException(
             `La presentación ${linea.presentacionNombre} no está activa.`,
           );
         }
-        if (linea.variante.estado !== 'Activo') {
+        if (variantePor.get(linea.idVariante) !== 'Activo') {
           throw new BadRequestException(
             `La variante ${linea.skuSnapshot} no está activa; actívala antes de confirmar.`,
           );
@@ -195,16 +286,7 @@ export class PedidosService {
               `${linea.saltoUsado} y al menos ${linea.minimoUsado}.`,
           );
         }
-
-        const precio = await tx.precioPresentacion.findUnique({
-          where: {
-            idListaPrecio_idPresentacion: {
-              idListaPrecio: linea.idListaPrecio,
-              idPresentacion: linea.idPresentacion,
-            },
-          },
-        });
-        if (!precio || precio.estado !== 'Activo') {
+        if (!precioActivo.has(`${linea.idListaPrecio}:${linea.idPresentacion}`)) {
           throw new BadRequestException(
             `La presentación ${linea.presentacionNombre} ya no está disponible en la lista ${linea.listaPrecioNombre}.`,
           );
@@ -216,72 +298,113 @@ export class PedidosService {
         grupos.set(linea.idVariante, grupo);
       }
 
+      // Lock before reading stock so concurrent confirmations serialize.
+      await this.lockInventario(tx, idVariantes);
+
+      const inventarios = await tx.inventario.findMany({
+        where: { idVariante: { in: idVariantes } },
+      });
+      const inventarioPor = new Map(inventarios.map((i) => [i.idVariante, i.stockActual]));
+
+      const movimientos: Prisma.MovimientoInventarioCreateManyInput[] = [];
+      const stockFinalPor = new Map<number, number>();
+
       for (const [idVariante, grupo] of grupos) {
-        const inventario = await tx.inventario.findUnique({ where: { idVariante } });
-        if (!inventario) {
+        const stockActual = inventarioPor.get(idVariante);
+        if (stockActual === undefined) {
           throw new BadRequestException(
             `La variante ${grupo.lineas[0].skuSnapshot} no tiene inventario.`,
           );
         }
-        if (grupo.cantidad > inventario.stockActual) {
+        if (grupo.cantidad > stockActual) {
           throw new BadRequestException(
             `Stock insuficiente para ${grupo.lineas[0].skuSnapshot}: disponible ` +
-              `${inventario.stockActual}, requerido ${grupo.cantidad}.`,
+              `${stockActual}, requerido ${grupo.cantidad}.`,
           );
         }
 
-        let stock = inventario.stockActual;
+        let stock = stockActual;
         for (const linea of grupo.lineas) {
           const anterior = stock;
           stock -= linea.cantidad;
-          await tx.movimientoInventario.create({
-            data: {
-              idVariante,
-              idPedidoDetalle: linea.idDetalle,
-              idUsuario: idUsuarioConfirmo,
-              tipo: TipoMovimiento.Venta,
-              cantidad: -linea.cantidad,
-              stockAnterior: anterior,
-              stockNuevo: stock,
-              motivo: `Venta pedido #${idPedido}`,
-            },
+          movimientos.push({
+            idVariante,
+            idPedidoDetalle: linea.idDetalle,
+            idUsuario: idUsuarioConfirmo,
+            tipo: TipoMovimiento.Venta,
+            cantidad: -linea.cantidad,
+            stockAnterior: anterior,
+            stockNuevo: stock,
+            motivo: `Venta pedido #${idPedido}`,
           });
         }
+        stockFinalPor.set(idVariante, stock);
+      }
+
+      await tx.movimientoInventario.createMany({ data: movimientos });
+      for (const [idVariante, stock] of stockFinalPor) {
         await tx.inventario.update({ where: { idVariante }, data: { stockActual: stock } });
       }
 
-      return tx.pedido.update({
-        where: { idPedido },
-        data: {
-          estado: 'CONFIRMADO',
-          idUsuarioConfirmo,
-          fechaConfirmacion: new Date(),
-        },
-        include: { items: true },
-      });
-    });
+      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+    }, this.txOptions);
   }
 
   /**
    * Cancels a PENDIENTE or CONFIRMADO order. A CONFIRMADO order returns its
-   * stock with ReversionCancelacion movements. An ENTREGADO order cannot be
-   * cancelled (rule 20).
+   * stock with ReversionCancelacion movements charged to the actor. An
+   * ENTREGADO order cannot be cancelled (rule 20). The transition is
+   * conditional, so a concurrent confirm cannot be cancelled twice.
    */
-  async cancelarPedido(idPedido: number, dto: CancelarPedidoDto) {
+  async cancelarPedido(idPedido: number, idActor: number, dto: CancelarPedidoDto) {
     return this.prisma.$transaction(async (tx) => {
       const pedido = await tx.pedido.findUnique({
         where: { idPedido },
         include: { items: true },
       });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-      if (pedido.estado === 'ENTREGADO') {
+      if (pedido.estado === EstadoPedido.ENTREGADO) {
         throw new ConflictException('Un pedido entregado no puede cancelarse.');
       }
-      if (pedido.estado === 'CANCELADO') {
+      if (pedido.estado === EstadoPedido.CANCELADO) {
         throw new ConflictException('El pedido ya está cancelado.');
       }
 
-      if (pedido.estado === 'CONFIRMADO') {
+      const cancelData = {
+        estado: EstadoPedido.CANCELADO,
+        fechaCancelacion: new Date(),
+        motivoCancelacion: dto.motivo ?? null,
+      };
+
+      // Conditional transition decides the path: PENDIENTE (no stock to revert)
+      // or CONFIRMADO (revert). The second attempt covers a concurrent confirm
+      // that landed between the read above and this point.
+      const desdePendiente = await tx.pedido.updateMany({
+        where: { idPedido, estado: EstadoPedido.PENDIENTE },
+        data: cancelData,
+      });
+
+      let revertirStock = false;
+      if (desdePendiente.count === 0) {
+        const desdeConfirmado = await tx.pedido.updateMany({
+          where: { idPedido, estado: EstadoPedido.CONFIRMADO },
+          data: cancelData,
+        });
+        if (desdeConfirmado.count === 0) {
+          throw new ConflictException('El pedido cambió de estado y ya no puede cancelarse.');
+        }
+        revertirStock = true;
+      }
+
+      if (revertirStock) {
+        const idVariantes = [...new Set(pedido.items.map((linea) => linea.idVariante))];
+        await this.lockInventario(tx, idVariantes);
+
+        const inventarios = await tx.inventario.findMany({
+          where: { idVariante: { in: idVariantes } },
+        });
+        const inventarioPor = new Map(inventarios.map((i) => [i.idVariante, i.stockActual]));
+
         const grupos = new Map<number, PedidoDetalle[]>();
         for (const linea of pedido.items) {
           const lista = grupos.get(linea.idVariante) ?? [];
@@ -289,58 +412,62 @@ export class PedidosService {
           grupos.set(linea.idVariante, lista);
         }
 
+        const movimientos: Prisma.MovimientoInventarioCreateManyInput[] = [];
+        const stockFinalPor = new Map<number, number>();
+
         for (const [idVariante, lineas] of grupos) {
-          const inventario = await tx.inventario.findUnique({ where: { idVariante } });
-          if (!inventario) {
-            throw new BadRequestException(`La variante ${lineas[0].skuSnapshot} no tiene inventario.`);
+          const stockActual = inventarioPor.get(idVariante);
+          if (stockActual === undefined) {
+            throw new BadRequestException(
+              `La variante ${lineas[0].skuSnapshot} no tiene inventario.`,
+            );
           }
 
-          let stock = inventario.stockActual;
+          let stock = stockActual;
           for (const linea of lineas) {
             const anterior = stock;
             stock += linea.cantidad;
-            await tx.movimientoInventario.create({
-              data: {
-                idVariante,
-                idPedidoDetalle: linea.idDetalle,
-                idUsuario: pedido.idUsuario,
-                tipo: TipoMovimiento.ReversionCancelacion,
-                cantidad: linea.cantidad,
-                stockAnterior: anterior,
-                stockNuevo: stock,
-                motivo: `Cancelación pedido #${idPedido}`,
-              },
+            movimientos.push({
+              idVariante,
+              idPedidoDetalle: linea.idDetalle,
+              idUsuario: idActor,
+              tipo: TipoMovimiento.ReversionCancelacion,
+              cantidad: linea.cantidad,
+              stockAnterior: anterior,
+              stockNuevo: stock,
+              motivo: `Cancelación pedido #${idPedido}`,
             });
           }
+          stockFinalPor.set(idVariante, stock);
+        }
+
+        await tx.movimientoInventario.createMany({ data: movimientos });
+        for (const [idVariante, stock] of stockFinalPor) {
           await tx.inventario.update({ where: { idVariante }, data: { stockActual: stock } });
         }
       }
 
-      return tx.pedido.update({
-        where: { idPedido },
-        data: {
-          estado: 'CANCELADO',
-          fechaCancelacion: new Date(),
-          motivoCancelacion: dto.motivo ?? null,
-        },
-        include: { items: true },
-      });
-    });
+      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+    }, this.txOptions);
   }
 
-  /** Marks a CONFIRMADO order as ENTREGADO. */
+  /** Marks a CONFIRMADO order as ENTREGADO (conditional transition). */
   async entregarPedido(idPedido: number) {
-    const pedido = await this.prisma.pedido.findUnique({ where: { idPedido } });
-    if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-    if (pedido.estado !== 'CONFIRMADO') {
-      throw new ConflictException(
-        `Solo un pedido confirmado puede entregarse (estado actual: ${pedido.estado}).`,
-      );
-    }
-    return this.prisma.pedido.update({
-      where: { idPedido },
-      data: { estado: 'ENTREGADO', fechaEntrega: new Date() },
-      include: { items: true },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      const pedido = await tx.pedido.findUnique({ where: { idPedido } });
+      if (!pedido) throw new NotFoundException('Pedido no encontrado.');
+
+      const claimed = await tx.pedido.updateMany({
+        where: { idPedido, estado: EstadoPedido.CONFIRMADO },
+        data: { estado: EstadoPedido.ENTREGADO, fechaEntrega: new Date() },
+      });
+      if (claimed.count !== 1) {
+        throw new ConflictException(
+          `Solo un pedido confirmado puede entregarse (estado actual: ${pedido.estado}).`,
+        );
+      }
+
+      return tx.pedido.findUniqueOrThrow({ where: { idPedido }, include: { items: true } });
+    }, this.txOptions);
   }
 }
