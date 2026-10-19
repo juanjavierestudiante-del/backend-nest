@@ -10,6 +10,7 @@ import { RedisModule } from './redis/redis.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PedidosModule } from './modules/pedidos/pedidos.module.js';
+import { InventarioModule } from './modules/inventario/inventario.module.js';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 
@@ -38,6 +39,7 @@ import { RolesGuard } from './common/guards/roles.guard.js';
     UsersModule,
     AuthModule,
     PedidosModule,
+    InventarioModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
