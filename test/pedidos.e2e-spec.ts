@@ -619,4 +619,76 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     },
     180_000,
   );
+
+  // ---- GET /pedidos (admin listing) ----
+  it('GET /pedidos sin token => 401', async () => {
+    await http.get('/pedidos').expect(401);
+  });
+
+  it('GET /pedidos como CLIENTE => 403', async () => {
+    await http.get('/pedidos').set('Authorization', `Bearer ${tokenClienteA}`).expect(403);
+  });
+
+  it('GET /pedidos como ADMIN => 200 con meta y filas planas', async () => {
+    const res = await http
+      .get('/pedidos')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(200);
+
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 20 });
+    expect(res.body.meta.total).toBeGreaterThan(0);
+    expect(Array.isArray(res.body.data)).toBe(true);
+
+    const fila = res.body.data[0];
+    for (const campo of [
+      'idPedido',
+      'estado',
+      'total',
+      'fechaCreacion',
+      'idUsuario',
+      'nombreContacto',
+      'telefonoContacto',
+      'metodoEntrega',
+      'items',
+    ]) {
+      expect(fila).toHaveProperty(campo);
+    }
+    expect(Array.isArray(fila.items)).toBe(true);
+    // Newest first.
+    const fechas = res.body.data.map((p: { fechaCreacion: string }) =>
+      new Date(p.fechaCreacion).getTime(),
+    );
+    expect([...fechas].sort((a, b) => b - a)).toEqual(fechas);
+  });
+
+  it('GET /pedidos como EMPLEADO => 200', async () => {
+    await http.get('/pedidos').set('Authorization', `Bearer ${tokenEmpleado}`).expect(200);
+  });
+
+  it('GET /pedidos?estado=PENDIENTE devuelve solo ese estado', async () => {
+    const res = await http
+      .get('/pedidos?estado=PENDIENTE')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(200);
+
+    expect(res.body.data.length).toBeGreaterThan(0);
+    expect(res.body.data.every((p: { estado: string }) => p.estado === 'PENDIENTE')).toBe(true);
+    expect(
+      res.body.data.some((p: { idPedido: number }) => p.idPedido === pedidosA[0]),
+    ).toBe(true);
+  });
+
+  it('GET /pedidos con estado inválido => 400', async () => {
+    await http
+      .get('/pedidos?estado=NO_EXISTE')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(400);
+  });
+
+  it('GET /pedidos con limit=1000 => 400 (máximo 50)', async () => {
+    await http
+      .get('/pedidos?limit=1000')
+      .set('Authorization', `Bearer ${tokenAdmin}`)
+      .expect(400);
+  });
 });

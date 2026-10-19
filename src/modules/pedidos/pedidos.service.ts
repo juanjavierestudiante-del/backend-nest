@@ -19,10 +19,13 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from './dinero.util.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
 import { CrearPedidoDto } from './dto/crear-pedido.dto.js';
+import { ListarPedidosAdminDto } from './dto/listar-pedidos.dto.js';
 import {
+  PedidoAdminResumenDto,
   PedidoDto,
   PedidoItemDto,
   PedidoResumenDto,
+  PedidosAdminPaginadosDto,
   PedidosPaginadosDto,
 } from './dto/pedido.dto.js';
 
@@ -77,9 +80,23 @@ const DETALLE_SELECT = {
   motivoCancelacion: true,
 } satisfies Prisma.PedidoSelect;
 
+// Admin listing: flat scalar fields plus the summarized lines. No joins.
+const ADMIN_SELECT = {
+  idPedido: true,
+  estado: true,
+  total: true,
+  fechaCreacion: true,
+  idUsuario: true,
+  nombreContacto: true,
+  telefonoContacto: true,
+  metodoEntrega: true,
+  items: { select: ITEM_SELECT },
+} satisfies Prisma.PedidoSelect;
+
 type ItemRow = Prisma.PedidoDetalleGetPayload<{ select: typeof ITEM_SELECT }>;
 type ResumenRow = Prisma.PedidoGetPayload<{ select: typeof RESUMEN_SELECT }>;
 type DetalleRow = Prisma.PedidoGetPayload<{ select: typeof DETALLE_SELECT }>;
+type AdminRow = Prisma.PedidoGetPayload<{ select: typeof ADMIN_SELECT }>;
 
 function mapearItem(item: ItemRow): PedidoItemDto {
   return {
@@ -108,6 +125,20 @@ function mapearResumen(pedido: ResumenRow): PedidoResumenDto {
     metodoEntrega: pedido.metodoEntrega,
     fechaCreacion: pedido.fechaCreacion,
     fechaActualizacion: pedido.fechaActualizacion,
+    items: pedido.items.map(mapearItem),
+  };
+}
+
+function mapearAdminResumen(pedido: AdminRow): PedidoAdminResumenDto {
+  return {
+    idPedido: pedido.idPedido,
+    estado: pedido.estado,
+    total: pedido.total.toString(),
+    fechaCreacion: pedido.fechaCreacion,
+    idUsuario: pedido.idUsuario,
+    nombreContacto: pedido.nombreContacto,
+    telefonoContacto: pedido.telefonoContacto,
+    metodoEntrega: pedido.metodoEntrega,
     items: pedido.items.map(mapearItem),
   };
 }
@@ -678,6 +709,28 @@ export class PedidosService {
     ]);
 
     return { data: pedidos.map(mapearResumen), meta: { page, limit, total } };
+  }
+
+  /**
+   * Admin-wide order listing: every order, newest first, with an optional
+   * state filter. Flat select (no catalog joins) since lines are snapshots.
+   */
+  async listarPedidosAdmin(filtro: ListarPedidosAdminDto): Promise<PedidosAdminPaginadosDto> {
+    const { page, limit, estado } = filtro;
+    const where: Prisma.PedidoWhereInput = estado ? { estado } : {};
+
+    const [total, pedidos] = await Promise.all([
+      this.prisma.pedido.count({ where }),
+      this.prisma.pedido.findMany({
+        where,
+        orderBy: { fechaCreacion: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: ADMIN_SELECT,
+      }),
+    ]);
+
+    return { data: pedidos.map(mapearAdminResumen), meta: { page, limit, total } };
   }
 
   /**

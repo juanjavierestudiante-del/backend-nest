@@ -58,3 +58,22 @@ export class PedidosPaginadosDto {
   @ApiProperty({ type: [PedidoResumenDto] }) data!: PedidoResumenDto[];
   @ApiProperty({ type: PaginacionMetaDto }) meta!: PaginacionMetaDto;
 }
+
+/** Admin listing row: flat order fields plus the summarized lines. */
+export class PedidoAdminResumenDto {
+  @ApiProperty() idPedido!: number;
+  @ApiProperty({ enum: EstadoPedido }) estado!: EstadoPedido;
+  @ApiProperty({ type: String, example: '3001.00' }) total!: string;
+  @ApiProperty() fechaCreacion!: Date;
+  @ApiProperty() idUsuario!: number;
+  @ApiProperty() nombreContacto!: string;
+  @ApiProperty() telefonoContacto!: string;
+  @ApiPropertyOptional({ enum: MetodoEntrega, nullable: true })
+  metodoEntrega!: MetodoEntrega | null;
+  @ApiProperty({ type: [PedidoItemDto] }) items!: PedidoItemDto[];
+}
+
+export class PedidosAdminPaginadosDto {
+  @ApiProperty({ type: [PedidoAdminResumenDto] }) data!: PedidoAdminResumenDto[];
+  @ApiProperty({ type: PaginacionMetaDto }) meta!: PaginacionMetaDto;
+}

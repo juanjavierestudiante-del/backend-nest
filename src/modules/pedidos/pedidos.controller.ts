@@ -8,7 +8,8 @@ import { Roles } from '../../common/decorators/roles.decorator.js';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
 import { CrearPedidoDto } from './dto/crear-pedido.dto.js';
-import { PedidoDto, PedidosPaginadosDto } from './dto/pedido.dto.js';
+import { ListarPedidosAdminDto } from './dto/listar-pedidos.dto.js';
+import { PedidoDto, PedidosAdminPaginadosDto, PedidosPaginadosDto } from './dto/pedido.dto.js';
 import { PedidosService } from './pedidos.service.js';
 
 @ApiTags('pedidos')
@@ -25,8 +26,15 @@ export class PedidosController {
     return this.pedidosService.crearPedido(user.sub, dto);
   }
 
-  // Declared before ':id' so "mios" is not captured as an id. GET /pedidos
-  // stays unimplemented; that will be the admin listing (PASO 4).
+  // Admin-wide listing. Declared before ':id' so it is not captured.
+  @Get()
+  @Roles(RolUsuario.ADMIN, RolUsuario.EMPLEADO)
+  @ApiOkResponse({ type: PedidosAdminPaginadosDto })
+  listarAdmin(@Query() filtro: ListarPedidosAdminDto) {
+    return this.pedidosService.listarPedidosAdmin(filtro);
+  }
+
+  // Declared before ':id' so "mios" is not captured as an id.
   @Get('mios')
   @ApiOkResponse({ type: PedidosPaginadosDto })
   listar(@CurrentUser() user: AuthUser, @Query() paginacion: PaginacionDto) {
