@@ -149,6 +149,55 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     return pedidos.crearPedido(clienteId, datosBase);
   }
 
+  /**
+   * Inserts a PENDIENTE order straight into the database, bypassing the
+   * service. Used to seed states the service would refuse to create, so the
+   * confirmation guard can be tested in isolation.
+   */
+  async function insertarPedidoPendiente(
+    idVariante: number,
+    idPresentacion: number,
+    cantidad: number,
+  ) {
+    const presentacion = await prisma.presentacion.findUniqueOrThrow({
+      where: { idPresentacion },
+    });
+    const variante = await prisma.productoVariante.findUniqueOrThrow({
+      where: { idVariante },
+      include: { listaPrecio: true },
+    });
+    const producto = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: presentacion.idProducto },
+    });
+    return prisma.pedido.create({
+      data: {
+        idUsuario: clienteId,
+        total: '0.00',
+        nombreContacto: 'Cliente Test',
+        telefonoContacto: '70000000',
+        items: {
+          create: [
+            {
+              idVariante,
+              idPresentacion,
+              idListaPrecio: variante.idListaPrecio,
+              cantidad,
+              precioUnitario: '10.0000',
+              totalLinea: '0.00',
+              saltoUsado: presentacion.salto,
+              minimoUsado: presentacion.minimo,
+              presentacionNombre: presentacion.nombre,
+              listaPrecioNombre: variante.listaPrecio.nombre,
+              nombreProductoSnapshot: producto.nombre,
+              skuSnapshot: variante.sku,
+            },
+          ],
+        },
+      },
+      include: { items: true },
+    });
+  }
+
   beforeAll(async () => {
     prisma = new PrismaClient({
       adapter: new PrismaNeon({ connectionString: TEST_URL!, connectionTimeoutMillis: 15_000 }),
@@ -352,9 +401,7 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
   });
 
   it('no confirma si la cantidad no respeta el salto/minimo', async () => {
-    const pedido = await crearPedidoCon([
-      { idVariante: varFoilDorado.idVariante, idPresentacion: foilPaquete, cantidad: 50 },
-    ]);
+    const pedido = await insertarPedidoPendiente(varFoilDorado.idVariante, foilPaquete, 50);
     await expect(pedidos.confirmarPedido(pedido.idPedido, empleadoId)).rejects.toThrow(
       /múltiplo de 100/,
     );

@@ -134,6 +134,24 @@ function mapearDetalle(pedido: DetalleRow, ocultarConfirmacion: boolean): Pedido
   };
 }
 
+/**
+ * A line quantity must be positive, a multiple of the presentation step and
+ * never below its minimum. Shared by order creation and confirmation so both
+ * paths reject the same invalid quantities.
+ */
+function validarCantidad(
+  cantidad: number,
+  salto: number,
+  minimo: number,
+  etiqueta: string,
+): void {
+  if (cantidad <= 0 || cantidad % salto !== 0 || cantidad < minimo) {
+    throw new BadRequestException(
+      `La cantidad de ${etiqueta} debe ser múltiplo de ${salto} y al menos ${minimo}.`,
+    );
+  }
+}
+
 @Injectable()
 export class PedidosService {
   private readonly txTimeoutMs: number;
@@ -176,12 +194,31 @@ export class PedidosService {
   }
 
   /**
+   * Locks the user's cart row for the rest of the transaction. Two concurrent
+   * checkouts would otherwise both read a non-empty cart and create two
+   * orders; the second now waits for the first to empty it and then fails with
+   * "empty cart".
+   */
+  private async lockCarrito(
+    tx: Prisma.TransactionClient,
+    idUsuario: number,
+  ): Promise<void> {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT id_carrito FROM carrito
+      WHERE id_usuario = ${idUsuario}
+      FOR UPDATE
+    `);
+  }
+
+  /**
    * Creates a PENDIENTE order from the user's cart. Stock is NOT touched here
    * (it is discounted on confirmation). Snapshots every price/name/sku so a
    * later catalog change does not alter the order.
    */
   async crearPedido(idUsuario: number, dto: CrearPedidoDto) {
     return this.prisma.$transaction(async (tx) => {
+      await this.lockCarrito(tx, idUsuario);
+
       const carrito = await tx.carrito.findUnique({
         where: { idUsuario },
         include: {
@@ -244,9 +281,12 @@ export class PedidosService {
         const { presentacion, variante } = item;
         const producto = presentacion.producto;
 
-        if (item.cantidad <= 0) {
-          throw new BadRequestException(`Cantidad inválida en ${presentacion.nombre}.`);
-        }
+        validarCantidad(
+          item.cantidad,
+          presentacion.salto,
+          presentacion.minimo,
+          presentacion.nombre,
+        );
         if (presentacion.estado !== 'Activo') {
           throw new BadRequestException(`La presentación ${presentacion.nombre} no está activa.`);
         }
@@ -393,16 +433,12 @@ export class PedidosService {
             `La variante ${linea.skuSnapshot} no está activa; actívala antes de confirmar.`,
           );
         }
-        if (
-          linea.cantidad <= 0 ||
-          linea.cantidad % linea.saltoUsado !== 0 ||
-          linea.cantidad < linea.minimoUsado
-        ) {
-          throw new BadRequestException(
-            `La cantidad de ${linea.presentacionNombre} debe ser múltiplo de ` +
-              `${linea.saltoUsado} y al menos ${linea.minimoUsado}.`,
-          );
-        }
+        validarCantidad(
+          linea.cantidad,
+          linea.saltoUsado,
+          linea.minimoUsado,
+          linea.presentacionNombre,
+        );
         if (!precioActivo.has(`${linea.idListaPrecio}:${linea.idPresentacion}`)) {
           throw new BadRequestException(
             `La presentación ${linea.presentacionNombre} ya no está disponible en la lista ${linea.listaPrecioNombre}.`,

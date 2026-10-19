@@ -51,6 +51,7 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
 
   const PRECIO_UNIDAD = '10.0000';
   let presentacionId = 0;
+  let presentacionSaltoId = 0;
   let varianteId = 0;
 
   async function crearUsuario(nombre: string, rol: RolUsuario) {
@@ -159,7 +160,7 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     const productoFull = await prisma.producto.findUniqueOrThrow({
       where: { idProducto: producto.idProducto },
     });
-    const presentacion = await prisma.$transaction(async (tx) => {
+    const presentaciones = await prisma.$transaction(async (tx) => {
       // The "principal list must price every active presentation" constraint
       // trigger is deferred inside the transaction, so past and price are
       // created together.
@@ -180,9 +181,29 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
           precioUnitario: PRECIO_UNIDAD,
         },
       });
-      return pres;
+      // Non-principal presentation with a step > 1, used to exercise the
+      // step/minimum validation on order creation.
+      const presSalto = await tx.presentacion.create({
+        data: {
+          idProducto: producto.idProducto,
+          nombre: 'Par',
+          unidadesReferencia: 2,
+          salto: 2,
+          minimo: 2,
+          principal: false,
+        },
+      });
+      await tx.precioPresentacion.create({
+        data: {
+          idListaPrecio: productoFull.idListaPrincipal!,
+          idPresentacion: presSalto.idPresentacion,
+          precioUnitario: PRECIO_UNIDAD,
+        },
+      });
+      return { pres, presSalto };
     });
-    presentacionId = presentacion.idPresentacion;
+    presentacionId = presentaciones.pres.idPresentacion;
+    presentacionSaltoId = presentaciones.presSalto.idPresentacion;
     // The product trigger already created the single variant (and its
     // inventory) because it has no principal attribute; reuse it.
     varianteId = (
@@ -353,5 +374,39 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     expect(
       await prisma.pedido.count({ where: { idPedido: res.body.idPedido, idUsuario: clienteA.id_usuario } }),
     ).toBe(1);
+  });
+
+  it('dos POST /pedidos simultáneos con el mismo carrito => un 201 y un 400, un solo pedido', async () => {
+    const idCarrito = await ponerEnCarrito(clienteA.id_usuario, [
+      { idVariante: varianteId, idPresentacion: presentacionId, cantidad: 1 },
+    ]);
+    const antes = await prisma.pedido.count({ where: { idUsuario: clienteA.id_usuario } });
+
+    const [a, b] = await Promise.all([
+      http.post('/pedidos').set('Authorization', `Bearer ${tokenClienteA}`).send(datosPedido),
+      http.post('/pedidos').set('Authorization', `Bearer ${tokenClienteA}`).send(datosPedido),
+    ]);
+
+    expect([a.status, b.status].sort()).toEqual([201, 400]);
+    const despues = await prisma.pedido.count({ where: { idUsuario: clienteA.id_usuario } });
+    expect(despues - antes).toBe(1);
+    expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(0);
+  });
+
+  it('cantidad que rompe el salto => 400, no crea pedido ni vacía el carrito', async () => {
+    // salto 2 / minimo 2: 3 is neither a multiple nor valid.
+    const idCarrito = await ponerEnCarrito(clienteA.id_usuario, [
+      { idVariante: varianteId, idPresentacion: presentacionSaltoId, cantidad: 3 },
+    ]);
+    const antes = await prisma.pedido.count({ where: { idUsuario: clienteA.id_usuario } });
+
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send(datosPedido)
+      .expect(400);
+
+    expect(await prisma.pedido.count({ where: { idUsuario: clienteA.id_usuario } })).toBe(antes);
+    expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(1);
   });
 });
