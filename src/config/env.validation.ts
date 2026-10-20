@@ -8,6 +8,7 @@ import {
   IsString,
   IsUrl,
   Matches,
+  Min,
   validateSync,
 } from 'class-validator';
 
@@ -94,6 +95,14 @@ export class EnvironmentVariables {
   @Type(() => Number)
   @IsInt()
   PRISMA_TX_MAX_WAIT_MS?: number;
+
+  // Per-client request cap for POST /auth/login and /auth/refresh, over a
+  // 15-minute window. Defaults to 10 when unset.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_THROTTLE_LIMIT?: number;
 }
 
 export function validateEnv(config: Record<string, unknown>): EnvironmentVariables {

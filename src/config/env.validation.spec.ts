@@ -86,4 +86,12 @@ describe('validateEnv', () => {
     expect(env.ADMIN_EMAIL).toBe('admin@example.com');
     expect(() => validateEnv({ ...base, ADMIN_EMAIL: 'not-an-email' })).toThrow(/ADMIN_EMAIL/);
   });
+
+  it('parses a valid AUTH_THROTTLE_LIMIT and rejects 0 or non-numeric values', () => {
+    expect(validateEnv({ ...base, AUTH_THROTTLE_LIMIT: '100' }).AUTH_THROTTLE_LIMIT).toBe(100);
+    expect(() => validateEnv({ ...base, AUTH_THROTTLE_LIMIT: 0 })).toThrow(/AUTH_THROTTLE_LIMIT/);
+    expect(() => validateEnv({ ...base, AUTH_THROTTLE_LIMIT: 'abc' })).toThrow(
+      /AUTH_THROTTLE_LIMIT/,
+    );
+  });
 });
