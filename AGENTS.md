@@ -98,6 +98,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - **Carrito creado al registrarse**: crear la fila de `Carrito` al dar de alta al usuario, en lugar de depender del `upsert` del primer `POST /pedidos`.
 - **Job de limpieza de refresh tokens expirados**: añadir una tarea programada que borre (o marque) filas de `RefreshToken` con `expiresAt` en el pasado y `revokedAt` no nulo, para evitar crecimiento indefinido de la tabla.
 - **Endpoint de cambio de contraseña**: exponer `POST /auth/password` (autenticado) que verifique la contraseña actual, aplique Argon2 a la nueva y revoque todos los refresh tokens del usuario.
+- **Opciones de marcas**: `GET /admin/marcas/opciones` sin paginar (`idMarca`, `nombre`, solo activas) para selectores del frontend.
 - **Probar la cookie `SameSite=None` en Safari antes de lanzar**: validar el flujo de refresh en Safari/iOS cuando frontend y backend están en dominios separados (`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true`); Safari puede bloquear cookies httpOnly cross-site.
 - **Cobertura e2e pendiente de la Fase 5**: `trg_producto_categoria_hoja` (insertar producto en categoría no hoja), cascada completa producto → variantes/listas/presentaciones/precios/atributos, y reglas 11, 12, 13, 14, 18, 21 y 22.
 
