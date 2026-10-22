@@ -101,6 +101,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - **Opciones de marcas**: `GET /admin/marcas/opciones` sin paginar (`idMarca`, `nombre`, solo activas) para selectores del frontend.
 - **Probar la cookie `SameSite=None` en Safari antes de lanzar**: validar el flujo de refresh en Safari/iOS cuando frontend y backend están en dominios separados (`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true`); Safari puede bloquear cookies httpOnly cross-site.
 - **Cobertura e2e pendiente de la Fase 5**: `trg_producto_categoria_hoja` (insertar producto en categoría no hoja), cascada completa producto → variantes/listas/presentaciones/precios/atributos, y reglas 11, 12, 13, 14, 18, 21 y 22.
+- **Cobertura pendiente de atributos**: `trg_producto_atributo_tipo`, `trg_producto_atributo_hijo_activo` y la pertenencia del valor al atributo principal de la variante.
 
 ## Git
 - Commits pequeños con formato convencional: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
