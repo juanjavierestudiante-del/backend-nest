@@ -88,6 +88,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - Consultas: preferir `select` sobre `include` profundo, paginar las listas, evitar consultas dentro de bucles, y usar SQL crudo (`Prisma.sql`, nunca concatenando strings) solo con justificación (correctitud o mediciones).
 - Los tests de integración exigen branch desechable (los triggers impiden borrar datos).
 - Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
+- Atributo color: un valor puede no tener `visualValue` (`null`); el frontend debe mostrarlo neutro.
 
 ## Pendientes
 - **Reducir sentencias en `registrarMovimientoManual`**: que el `SELECT … FOR UPDATE` devuelva el stock (evita relectura de `inventario`) y no releer el `movimiento` ni el `usuario` recién escritos.
