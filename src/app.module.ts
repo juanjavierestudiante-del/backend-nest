@@ -6,7 +6,6 @@ import { LoggerModule } from 'nestjs-pino';
 import { validateEnv } from './config/env.validation.js';
 import { PINO_REDACT_PATHS } from './config/logger.config.js';
 import { PrismaModule } from './prisma/prisma.module.js';
-import { RedisModule } from './redis/redis.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PedidosModule } from './modules/pedidos/pedidos.module.js';
@@ -39,7 +38,6 @@ import { RolesGuard } from './common/guards/roles.guard.js';
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     PrismaModule,
-    RedisModule,
     UsersModule,
     AuthModule,
     PedidosModule,

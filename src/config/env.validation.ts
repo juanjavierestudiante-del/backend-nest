@@ -35,10 +35,6 @@ export class EnvironmentVariables {
   @IsUrl({ require_tld: false, require_protocol: true })
   FRONTEND_URL!: string;
 
-  @IsOptional()
-  @IsString()
-  REDIS_URL?: string;
-
   @IsString()
   JWT_SECRET!: string;
 
