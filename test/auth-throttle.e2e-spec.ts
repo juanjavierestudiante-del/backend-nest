@@ -16,6 +16,7 @@ const describeDb = TEST_URL ? describe : describe.skip;
 describeDb('Auth throttling (e2e)', () => {
   let app: INestApplication;
   let http: ReturnType<typeof request>;
+  let limitePrevio: string | undefined;
 
   const email = `throttle-e2e-${Date.now()}@example.com`;
   const telefono = `5${Math.floor(Math.random() * 1e7)
@@ -23,6 +24,10 @@ describeDb('Auth throttling (e2e)', () => {
     .padStart(7, '0')}`;
 
   beforeAll(async () => {
+    // Pin the documented default so a local .env (e.g. AUTH_THROTTLE_LIMIT=100)
+    // cannot change what this suite asserts.
+    limitePrevio = process.env.AUTH_THROTTLE_LIMIT;
+    process.env.AUTH_THROTTLE_LIMIT = '10';
     process.env.DATABASE_URL = TEST_URL as string;
     process.env.DIRECT_URL = TEST_URL as string;
     process.env.NODE_ENV = 'test';
@@ -44,6 +49,8 @@ describeDb('Auth throttling (e2e)', () => {
 
   afterAll(async () => {
     await app?.close();
+    if (limitePrevio === undefined) delete process.env.AUTH_THROTTLE_LIMIT;
+    else process.env.AUTH_THROTTLE_LIMIT = limitePrevio;
   });
 
   it('returns 429 on login once the per-route limit (10 / 15min) is exceeded', async () => {
