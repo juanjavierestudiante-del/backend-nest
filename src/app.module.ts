@@ -14,6 +14,7 @@ import { InventarioModule } from './modules/inventario/inventario.module.js';
 import { CategoriasModule } from './modules/categorias/categorias.module.js';
 import { MarcasModule } from './modules/marcas/marcas.module.js';
 import { AtributosModule } from './modules/atributos/atributos.module.js';
+import { EntregaModule } from './modules/entrega/entrega.module.js';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 
@@ -46,6 +47,7 @@ import { RolesGuard } from './common/guards/roles.guard.js';
     CategoriasModule,
     MarcasModule,
     AtributosModule,
+    EntregaModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
