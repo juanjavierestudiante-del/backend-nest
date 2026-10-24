@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { EstadoGenerico, EstadoProducto } from '@prisma/client';
+import { EstadoGenerico, EstadoProducto, TipoAtributo } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { ProductosService } from './productos.service.js';
 
@@ -9,6 +9,14 @@ function makePrisma() {
       create: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       update: jest.fn(),
+    },
+    productoAtributo: {
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    atributo: {
+      findUnique: jest.fn(),
     },
     $queryRaw: jest.fn(),
   };
@@ -20,6 +28,9 @@ function makePrisma() {
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+    },
+    productoAtributo: {
+      findMany: jest.fn(),
     },
     categoria: {
       findUnique: jest.fn(),
@@ -186,5 +197,168 @@ describe('ProductosService', () => {
     await expect(service.crear({ idCategoria: 2, nombre: '---' })).rejects.toThrow(
       BadRequestException,
     );
+  });
+
+  describe('secondary attributes', () => {
+    const filaAtributo = {
+      idProducto: 10,
+      idAtributo: 2,
+      valorTexto: 'Rojo',
+      valorNumero: null,
+      valorBooleano: null,
+      orden: 1,
+      estado: EstadoGenerico.Activo,
+      atributo: {
+        idAtributo: 2,
+        nombre: 'Material',
+        tipo: TipoAtributo.TEXTO,
+        unidad: null,
+        tipoVisualizacion: 'text' as const,
+      },
+    };
+
+    function bloquear(
+      prisma: ReturnType<typeof makePrisma>,
+      estado: EstadoProducto = EstadoProducto.Borrador,
+    ) {
+      prisma.tx.$queryRaw.mockResolvedValue([
+        { id_producto: 10, id_atributo_principal: 1, estado },
+      ]);
+    }
+
+    it('locks the product first and creates a typed TEXTO value', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.atributo.findUnique.mockResolvedValue({
+        idAtributo: 2,
+        tipo: TipoAtributo.TEXTO,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoAtributo.findUnique.mockResolvedValue(null);
+      prisma.tx.productoAtributo.create.mockResolvedValue(filaAtributo);
+
+      const service = makeService(prisma);
+      const resultado = await service.crearAtributo(10, { idAtributo: 2, valorTexto: 'Rojo' });
+
+      expect(prisma.tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.tx.productoAtributo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            idProducto: 10,
+            idAtributo: 2,
+            valorTexto: 'Rojo',
+            valorNumero: null,
+            valorBooleano: null,
+          }),
+        }),
+      );
+      expect(resultado.valorTexto).toBe('Rojo');
+      expect(resultado.valorNumero).toBeNull();
+    });
+
+    it('rejects a value that does not match the attribute type before hitting the CHECK', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.atributo.findUnique.mockResolvedValue({
+        idAtributo: 2,
+        tipo: TipoAtributo.TEXTO,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoAtributo.findUnique.mockResolvedValue(null);
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearAtributo(10, { idAtributo: 2, valorNumero: '12.5' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.tx.productoAtributo.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects the principal attribute as a secondary one with 409', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.atributo.findUnique.mockResolvedValue({
+        idAtributo: 1,
+        tipo: TipoAtributo.TEXTO,
+        estado: EstadoGenerico.Activo,
+      });
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearAtributo(10, { idAtributo: 1, valorTexto: 'Rojo' }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rejects editing attributes of an inactive product with 409', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma, EstadoProducto.Inactivo);
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearAtributo(10, { idAtributo: 2, valorTexto: 'Rojo' }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rejects a duplicate (product, attribute) pair with 409', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.atributo.findUnique.mockResolvedValue({
+        idAtributo: 2,
+        tipo: TipoAtributo.TEXTO,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoAtributo.findUnique.mockResolvedValue({ idProducto: 10 });
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearAtributo(10, { idAtributo: 2, valorTexto: 'Rojo' }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('updates only the order when no value field is sent', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.productoAtributo.findUnique.mockResolvedValue({
+        idProducto: 10,
+        atributo: { tipo: TipoAtributo.TEXTO, estado: EstadoGenerico.Activo },
+      });
+      prisma.tx.productoAtributo.update.mockResolvedValue({ ...filaAtributo, orden: 3 });
+
+      const service = makeService(prisma);
+      const resultado = await service.actualizarAtributo(10, 2, { orden: 3 });
+
+      expect(prisma.tx.productoAtributo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { orden: 3 } }),
+      );
+      expect(resultado.orden).toBe(3);
+    });
+
+    it('changes the state of an existing product attribute', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.productoAtributo.findUnique.mockResolvedValue({ idProducto: 10 });
+      prisma.tx.productoAtributo.update.mockResolvedValue({
+        ...filaAtributo,
+        estado: EstadoGenerico.Inactivo,
+      });
+
+      const service = makeService(prisma);
+      const resultado = await service.cambiarEstadoAtributo(10, 2, EstadoGenerico.Inactivo);
+
+      expect(prisma.tx.productoAtributo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { estado: EstadoGenerico.Inactivo } }),
+      );
+      expect(resultado.estado).toBe(EstadoGenerico.Inactivo);
+    });
+
+    it('returns 404 when the product does not exist', async () => {
+      const prisma = makePrisma();
+      prisma.tx.$queryRaw.mockResolvedValue([]);
+
+      const service = makeService(prisma);
+      await expect(service.listarAtributos(999)).rejects.toThrow(NotFoundException);
+      await expect(
+        service.crearAtributo(999, { idAtributo: 2, valorTexto: 'Rojo' }),
+      ).rejects.toThrow(NotFoundException);
+    });
   });
 });
