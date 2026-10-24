@@ -2,15 +2,40 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Prisma } from '@prisma/client';
 
 /**
- * Trigger messages that represent a business conflict (HTTP 409). Input
- * validation triggers are intentionally left out: they are programming errors
- * for the catalog flow, so they keep propagating as 500.
+ * Trigger messages that represent a business conflict (HTTP 409).
  */
 const MENSAJES_CONFLICTO = [
   'No se puede activar una categoría bajo una categoría inactiva.',
   'Una categoría con productos no admite subcategorías.',
   'Los productos solo pueden colgar de categorías hoja (sin subcategorías).',
   'No se puede activar un producto en una categoría inactiva.',
+  'id_atributo_principal es inmutable y no puede modificarse.',
+  'El SKU no se puede editar.',
+  'El SKU se genera automáticamente; envía "" en lugar de un valor.',
+  'Producto sin atributo principal: la variante debe tener id_valor NULL.',
+  'Producto con atributo principal: la variante requiere id_valor.',
+  'El valor de la variante no pertenece al atributo principal del producto.',
+  'id_lista_precio de la variante debe pertenecer al mismo producto.',
+  'La lista y la presentación del precio deben pertenecer al mismo producto.',
+  'id_lista_principal debe ser una lista del mismo producto.',
+  'Variante, presentación y lista de la línea deben pertenecer al mismo producto.',
+  'Variante y presentación de la línea del carrito deben pertenecer al mismo producto.',
+  'La lista principal no se puede desactivar mientras el producto no esté Inactivo.',
+  'La lista principal debe tener precio para toda presentación activa',
+  'No se puede activar un registro bajo un producto inactivo o descontinuado.',
+  'No se puede activar un precio bajo una lista o presentación inactiva.',
+  'El producto solo puede activarse con al menos una presentación activa con precio en la lista principal.',
+  'Una variante inactiva solo admite movimientos',
+  'movimiento_inventario es inmutable: no admite UPDATE ni DELETE.',
+] as const;
+
+/**
+ * Trigger messages that represent a bad client payload (HTTP 400).
+ */
+const MENSAJES_BAD_REQUEST = [
+  'atributo tipo TEXTO requiere valor_texto.',
+  'atributo tipo NUMERO requiere valor_numero.',
+  'atributo tipo BOOLEANO requiere valor_booleano.',
 ] as const;
 
 const PREFIJO_BORRADO = 'No se permite borrar registros de ';
@@ -60,6 +85,11 @@ export function mapCatalogoError(
     mensajes.some((mensaje) => mensaje.includes(texto)),
   );
   if (conflicto) throw new ConflictException(conflicto);
+
+  const badRequest = MENSAJES_BAD_REQUEST.find((texto) =>
+    mensajes.some((mensaje) => mensaje.includes(texto)),
+  );
+  if (badRequest) throw new BadRequestException(badRequest);
 
   const borrado = mensajes.find((mensaje) => mensaje.includes(PREFIJO_BORRADO));
   if (borrado) {
