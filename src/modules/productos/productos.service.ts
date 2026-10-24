@@ -117,6 +117,9 @@ export class ProductosService {
       await this.assertAtributoPrincipalActivo(dto.idAtributoPrincipal);
     }
 
+    // No SELECT ... FOR UPDATE is needed during creation because the product row does not exist yet.
+    // Slug uniqueness is enforced by the database unique index ('producto_slug_key'),
+    // and circular reference with lista_precio is resolved atomically inside this $transaction.
     try {
       const creado = await this.prisma.$transaction(async (tx) => {
         const nuevo = await tx.producto.create({
@@ -151,11 +154,19 @@ export class ProductosService {
   async actualizar(idProducto: number, dto: ActualizarProductoDto): Promise<ProductoAdminDto> {
     const actual = await this.prisma.producto.findUnique({
       where: { idProducto },
-      select: { idProducto: true, idCategoria: true, nombre: true },
+      select: { idProducto: true, idCategoria: true, nombre: true, estado: true },
     });
     if (!actual) throw new NotFoundException('Producto no encontrado.');
 
     if (dto.idCategoria !== undefined && dto.idCategoria !== actual.idCategoria) {
+      if (
+        actual.estado === EstadoProducto.Inactivo ||
+        actual.estado === EstadoProducto.Descontinuado
+      ) {
+        throw new ConflictException(
+          'No se puede cambiar la categoría de un producto inactivo o descontinuado.',
+        );
+      }
       await this.assertCategoriaHoja(dto.idCategoria);
     }
 
@@ -214,11 +225,8 @@ export class ProductosService {
       where: { idAtributo },
       select: { idAtributo: true, estado: true },
     });
-    if (!atributo) {
-      throw new NotFoundException('Atributo principal no encontrado.');
-    }
-    if (atributo.estado !== EstadoGenerico.Activo) {
-      throw new ConflictException('El atributo principal no está activo.');
+    if (!atributo || atributo.estado !== EstadoGenerico.Activo) {
+      throw new BadRequestException('El atributo principal no existe o no está activo.');
     }
   }
 }

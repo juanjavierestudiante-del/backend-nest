@@ -97,7 +97,7 @@ describe('ProductosService', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('rejects creating a product with an inactive principal attribute', async () => {
+  it('rejects creating a product with an inactive or non-existent principal attribute', async () => {
     const prisma = makePrisma();
     prisma.categoria.findUnique.mockResolvedValue({
       idCategoria: 2,
@@ -111,7 +111,25 @@ describe('ProductosService', () => {
     const service = makeService(prisma);
     await expect(
       service.crear({ idCategoria: 2, idAtributoPrincipal: 5, nombre: 'Globo Prueba' }),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toThrow(BadRequestException);
+
+    prisma.atributo.findUnique.mockResolvedValue(null);
+    await expect(
+      service.crear({ idCategoria: 2, idAtributoPrincipal: 999, nombre: 'Globo Prueba 2' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects changing category of an inactive product with ConflictException', async () => {
+    const prisma = makePrisma();
+    prisma.producto.findUnique.mockResolvedValue({
+      idProducto: 10,
+      idCategoria: 2,
+      nombre: 'Globo Inactivo',
+      estado: EstadoProducto.Inactivo,
+    });
+
+    const service = makeService(prisma);
+    await expect(service.actualizar(10, { idCategoria: 3 })).rejects.toThrow(ConflictException);
   });
 
   it('creates product in Borrador and re-reads row in transaction', async () => {

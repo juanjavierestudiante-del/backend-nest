@@ -40,6 +40,7 @@ describeDb('Productos HTTP (e2e)', () => {
   let catHojaId = 0;
   let catHoja2Id = 0;
   let attrColorId = 0;
+  let attrInactivoId = 0;
   let productoSinAttrId = 0;
   let productoConAttrId = 0;
 
@@ -120,7 +121,7 @@ describeDb('Productos HTTP (e2e)', () => {
     });
     catHoja2Id = hoja2.idCategoria;
 
-    // Fixture: Attribute Color
+    // Fixture: Attribute Color (Active and Inactive)
     const attr = await prisma.atributo.create({
       data: {
         nombre: `Color ${sufijo}`,
@@ -130,6 +131,16 @@ describeDb('Productos HTTP (e2e)', () => {
       },
     });
     attrColorId = attr.idAtributo;
+
+    const attrInactivo = await prisma.atributo.create({
+      data: {
+        nombre: `Tamaño Inactivo ${sufijo}`,
+        tipo: 'TEXTO',
+        tipoVisualizacion: 'text',
+        estado: EstadoGenerico.Inactivo,
+      },
+    });
+    attrInactivoId = attrInactivo.idAtributo;
 
     await prisma.valorAtributo.createMany({
       data: [
@@ -348,6 +359,72 @@ describeDb('Productos HTTP (e2e)', () => {
   it('devuelve 404 al consultar o actualizar un producto inexistente', async () => {
     await http.get('/admin/productos/9999999').set(auth(tokenAdmin)).expect(404);
     await http.patch('/admin/productos/9999999').set(auth(tokenAdmin)).send({ nombre: 'X' }).expect(404);
+  });
+
+  it('rechaza crear producto si idAtributoPrincipal es inexistente o inactivo (400)', async () => {
+    const resInexistente = await http
+      .post('/admin/productos')
+      .set(auth(tokenAdmin))
+      .send({
+        idCategoria: catHojaId,
+        idAtributoPrincipal: 999999,
+        nombre: `Prod Inexistente ${sufijo}`,
+      })
+      .expect(400);
+
+    expect(resInexistente.body.message).toContain('El atributo principal no existe o no está activo');
+
+    const resInactivo = await http
+      .post('/admin/productos')
+      .set(auth(tokenAdmin))
+      .send({
+        idCategoria: catHojaId,
+        idAtributoPrincipal: attrInactivoId,
+        nombre: `Prod Inactivo ${sufijo}`,
+      })
+      .expect(400);
+
+    expect(resInactivo.body.message).toContain('El atributo principal no existe o no está activo');
+  });
+
+  it('gestiona concurrencia de creación con Promise.all: exactamente un 201 y un 409', async () => {
+    const nombreCarrera = `Carrera Creacion ${sufijo}`;
+    const payload = {
+      idCategoria: catHojaId,
+      nombre: nombreCarrera,
+    };
+
+    const [res1, res2] = await Promise.all([
+      http.post('/admin/productos').set(auth(tokenAdmin)).send(payload),
+      http.post('/admin/productos').set(auth(tokenAdmin)).send(payload),
+    ]);
+
+    const statusCodes = [res1.status, res2.status].sort();
+    expect(statusCodes).toEqual([201, 409]);
+  });
+
+  it('rechaza cambiar la categoría de un producto inactivo o descontinuado con 409', async () => {
+    // Products are created in Borrador, then transitioned to Inactivo
+    const prod = await prisma.producto.create({
+      data: {
+        idCategoria: catHojaId,
+        nombre: `Prod Desactivado ${sufijo}`,
+        slug: `prod-desactivado-${sufijo}`,
+        estado: EstadoProducto.Borrador,
+      },
+    });
+    await prisma.producto.update({
+      where: { idProducto: prod.idProducto },
+      data: { estado: EstadoProducto.Inactivo },
+    });
+
+    const res = await http
+      .patch(`/admin/productos/${prod.idProducto}`)
+      .set(auth(tokenAdmin))
+      .send({ idCategoria: catHoja2Id })
+      .expect(409);
+
+    expect(res.body.message).toContain('No se puede cambiar la categoría de un producto inactivo o descontinuado');
   });
 
   it('dispara el trigger trg_producto_atributo_principal_inmutable en base de datos y mapCatalogoError responde 409', async () => {
