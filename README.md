@@ -1,10 +1,10 @@
 # backend-nest
 
-Trinity Party REST API — NestJS + Prisma + Redis.
+Trinity Party REST API — NestJS + Prisma.
 
 ## Base de datos (Neon)
 
-Usamos **Neon (PostgreSQL serverless)** en lugar de un Postgres local en Docker.
+Usamos **Neon (PostgreSQL serverless)** en lugar de un Postgres local.
 
 1. Crea un proyecto en [neon.tech](https://neon.tech).
 2. Crea una **rama separada para desarrollo** (no trabajes sobre `main`/producción).
@@ -23,7 +23,6 @@ Reglas:
 
 ```bash
 pnpm install
-docker compose up -d          # solo Redis
 pnpm exec prisma migrate deploy
 pnpm start:dev
 ```

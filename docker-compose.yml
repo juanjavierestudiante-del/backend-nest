@@ -1,2 +1,0 @@
-# No local services: PostgreSQL runs on Neon and Redis is no longer used.
-services: {}

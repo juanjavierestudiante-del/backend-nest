@@ -10,8 +10,6 @@ Backend **API REST** (`backend-nest`), parte de `web6.0`.
 - **Framework**: NestJS con TypeScript en modo estricto
 - **Base de datos**: PostgreSQL en Neon (serverless), con rama separada para desarrollo
 - **ORM**: Prisma
-- **Caché / sesiones**: Redis (ioredis)
-- **Contenedores**: Docker + Docker Compose
 - **Auth**: JWT (access 15m + refresh 7d con rotación), Passport, Argon2
 - **Docs**: Swagger en `/docs` (solo fuera de producción)
 - **Logs**: nestjs-pino
@@ -28,7 +26,6 @@ src/
     auth/
     users/
   prisma/
-  redis/
 prisma/        # schema.prisma y migraciones
 test/          # e2e
 ```
@@ -39,7 +36,6 @@ test/          # e2e
 ## Comandos
 ```bash
 pnpm install              # instalar dependencias
-docker compose up -d      # levantar Redis
 pnpm start:dev            # desarrollo con hot reload
 pnpm build                # compilar
 pnpm test                 # tests unitarios
@@ -74,10 +70,10 @@ pnpm exec prisma generate                      # regenerar cliente
 - Usar `DATABASE_URL` (pooled, host con `-pooler`) en runtime y `DIRECT_URL` (directa, sin `-pooler`) para migraciones.
 - Las URLs deben incluir `sslmode=require`.
 - Nunca ejecutar `migrate dev` ni `migrate reset` contra la rama de producción.
-- No hay Postgres local en Docker; `docker compose` solo levanta Redis.
+- No hay Postgres local: la base de datos vive en Neon.
 - Modelos base: `Usuario` (`id_usuario`, `email`, `passwordHash` con Argon2, `rol` ADMIN/EMPLEADO/CLIENTE, `estado`, …) y `RefreshToken` (`idUsuario` FK Restrict, `tokenHash`, `expiresAt`, `revokedAt`, `createdAt`).
 - El schema completo está en `prisma/schema.prisma`; la fuente de reglas en `docs/schema-final.prisma`.
-- Nunca ejecutar `prisma migrate reset` ni borrar volúmenes de Docker sin confirmación.
+- Nunca ejecutar `prisma migrate reset` sin confirmación.
 
 ## Decisiones de base de datos
 - SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
