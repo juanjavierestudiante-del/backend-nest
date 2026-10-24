@@ -8,3 +8,4 @@ coverage/
 prisma/*.db
 .agents/
 skills-lock.json
+opencode.jsonc.backup
