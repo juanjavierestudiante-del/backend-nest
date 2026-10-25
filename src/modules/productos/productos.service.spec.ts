@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { EstadoGenerico, EstadoProducto, TipoAtributo } from '@prisma/client';
+import { EstadoGenerico, EstadoProducto, Prisma, TipoAtributo } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { ProductosService } from './productos.service.js';
 
@@ -13,6 +13,16 @@ function makePrisma() {
     productoAtributo: {
       findUnique: jest.fn(),
       create: jest.fn(),
+      update: jest.fn(),
+    },
+    presentacion: {
+      create: jest.fn(),
+      findFirst: jest.fn(),
+      update: jest.fn(),
+    },
+    precioPresentacion: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
     },
     atributo: {
@@ -30,6 +40,9 @@ function makePrisma() {
       update: jest.fn(),
     },
     productoAtributo: {
+      findMany: jest.fn(),
+    },
+    presentacion: {
       findMany: jest.fn(),
     },
     categoria: {
@@ -103,9 +116,9 @@ describe('ProductosService', () => {
     });
 
     const service = makeService(prisma);
-    await expect(
-      service.crear({ idCategoria: 1, nombre: 'Globo Prueba' }),
-    ).rejects.toThrow(ConflictException);
+    await expect(service.crear({ idCategoria: 1, nombre: 'Globo Prueba' })).rejects.toThrow(
+      ConflictException,
+    );
   });
 
   it('rejects creating a product with an inactive or non-existent principal attribute', async () => {
@@ -359,6 +372,366 @@ describe('ProductosService', () => {
       await expect(
         service.crearAtributo(999, { idAtributo: 2, valorTexto: 'Rojo' }),
       ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('presentations', () => {
+    function filaPresentacion(overrides: Record<string, unknown> = {}) {
+      return {
+        idPresentacion: 5,
+        idProducto: 10,
+        nombre: 'Bolsa x 100',
+        unidadesReferencia: 100,
+        salto: 10,
+        minimo: 20,
+        principal: true,
+        orden: 0,
+        estado: EstadoGenerico.Activo,
+        fechaCreacion: new Date(),
+        fechaActualizacion: new Date(),
+        precios: [
+          {
+            idPrecio: 7,
+            precioUnitario: new Prisma.Decimal('12.5000'),
+            estado: EstadoGenerico.Activo,
+          },
+        ],
+        ...overrides,
+      };
+    }
+
+    function bloquear(
+      prisma: ReturnType<typeof makePrisma>,
+      estado: EstadoProducto = EstadoProducto.Borrador,
+    ) {
+      prisma.tx.$queryRaw.mockResolvedValue([
+        { id_producto: 10, id_atributo_principal: null, id_lista_principal: 50, estado },
+      ]);
+    }
+
+    it('creates a presentation and its principal price in one transaction', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.create.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.create.mockResolvedValue({ idPrecio: 7 });
+      prisma.tx.presentacion.findFirst.mockResolvedValue(filaPresentacion());
+
+      const service = makeService(prisma);
+      const resultado = await service.crearPresentacion(10, {
+        nombre: '  Bolsa x 100  ',
+        unidadesReferencia: 100,
+        salto: 10,
+        minimo: 20,
+        precioPrincipal: '12.5000',
+      });
+
+      expect(prisma.tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.tx.presentacion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            idProducto: 10,
+            nombre: 'Bolsa x 100',
+            estado: EstadoGenerico.Activo,
+          }),
+        }),
+      );
+      expect(prisma.tx.precioPresentacion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            idListaPrecio: 50,
+            idPresentacion: 5,
+            estado: EstadoGenerico.Activo,
+          }),
+        }),
+      );
+      expect(resultado.precioPrincipal).toBe('12.5');
+      expect(resultado.estadoPrecioPrincipal).toBe(EstadoGenerico.Activo);
+    });
+
+    it('rejects minimo not being a multiple of salto before touching the database', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(
+        service.crearPresentacion(10, {
+          nombre: 'Bolsa',
+          unidadesReferencia: 100,
+          salto: 6,
+          minimo: 10,
+          precioPrincipal: '1.0000',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects a zero principal price before touching the database', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(
+        service.crearPresentacion(10, {
+          nombre: 'Bolsa',
+          unidadesReferencia: 100,
+          salto: 10,
+          minimo: 20,
+          precioPrincipal: '0.0000',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects editing presentations of an inactive product with 409', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma, EstadoProducto.Inactivo);
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearPresentacion(10, {
+          nombre: 'Bolsa',
+          unidadesReferencia: 100,
+          salto: 10,
+          minimo: 20,
+          precioPrincipal: '1.0000',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.tx.presentacion.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a second active principal presentation with 409', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst.mockResolvedValueOnce({ idPresentacion: 99 });
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearPresentacion(10, {
+          nombre: 'Bolsa',
+          unidadesReferencia: 100,
+          salto: 10,
+          minimo: 20,
+          principal: true,
+          precioPrincipal: '1.0000',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.tx.presentacion.create).not.toHaveBeenCalled();
+    });
+
+    it('updates presentation data and its principal price in one transaction', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst
+        .mockResolvedValueOnce({
+          idPresentacion: 5,
+          unidadesReferencia: 100,
+          salto: 10,
+          minimo: 20,
+          principal: true,
+          estado: EstadoGenerico.Activo,
+        })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(
+          filaPresentacion({
+            nombre: 'Caja x 200',
+            salto: 5,
+            minimo: 15,
+            precios: [
+              {
+                idPrecio: 7,
+                precioUnitario: new Prisma.Decimal('9.9900'),
+                estado: EstadoGenerico.Activo,
+              },
+            ],
+          }),
+        );
+      prisma.tx.presentacion.update.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.findUnique.mockResolvedValue({ idPrecio: 7 });
+      prisma.tx.precioPresentacion.update.mockResolvedValue({ idPrecio: 7 });
+
+      const service = makeService(prisma);
+      const resultado = await service.actualizarPresentacion(10, 5, {
+        nombre: 'Caja x 200',
+        salto: 5,
+        minimo: 15,
+        precioPrincipal: '9.9900',
+      });
+
+      expect(prisma.tx.presentacion.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            nombre: 'Caja x 200',
+            salto: 5,
+            minimo: 15,
+          }),
+        }),
+      );
+      expect(prisma.tx.precioPresentacion.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ estado: EstadoGenerico.Activo }),
+        }),
+      );
+      expect(resultado.precioPrincipal).toBe('9.99');
+    });
+
+    it('deactivates a presentation and leaves the price cascade to the database', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst
+        .mockResolvedValueOnce({
+          idPresentacion: 5,
+          principal: false,
+          estado: EstadoGenerico.Activo,
+        })
+        .mockResolvedValueOnce(
+          filaPresentacion({
+            principal: false,
+            estado: EstadoGenerico.Inactivo,
+            precios: [
+              {
+                idPrecio: 7,
+                precioUnitario: new Prisma.Decimal('12.5000'),
+                estado: EstadoGenerico.Inactivo,
+              },
+            ],
+          }),
+        );
+      prisma.tx.presentacion.update.mockResolvedValue({ idPresentacion: 5 });
+
+      const service = makeService(prisma);
+      const resultado = await service.cambiarEstadoPresentacion(10, 5, {
+        estado: EstadoGenerico.Inactivo,
+      });
+
+      expect(prisma.tx.presentacion.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { estado: EstadoGenerico.Inactivo } }),
+      );
+      expect(prisma.tx.precioPresentacion.update).not.toHaveBeenCalled();
+      expect(resultado.estado).toBe(EstadoGenerico.Inactivo);
+      expect(resultado.estadoPrecioPrincipal).toBe(EstadoGenerico.Inactivo);
+    });
+
+    it('reactivates the existing principal price together with the presentation', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst
+        .mockResolvedValueOnce({
+          idPresentacion: 5,
+          principal: false,
+          estado: EstadoGenerico.Inactivo,
+        })
+        .mockResolvedValueOnce(filaPresentacion());
+      prisma.tx.presentacion.update.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.findUnique.mockResolvedValue({
+        idPrecio: 7,
+        estado: EstadoGenerico.Inactivo,
+      });
+      prisma.tx.precioPresentacion.update.mockResolvedValue({ idPrecio: 7 });
+
+      const service = makeService(prisma);
+      await service.cambiarEstadoPresentacion(10, 5, { estado: EstadoGenerico.Activo });
+
+      expect(prisma.tx.presentacion.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { estado: EstadoGenerico.Activo } }),
+      );
+      expect(prisma.tx.precioPresentacion.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { estado: EstadoGenerico.Activo } }),
+      );
+    });
+
+    it('requires precioPrincipal when reactivating a presentation without price', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst.mockResolvedValueOnce({
+        idPresentacion: 5,
+        principal: false,
+        estado: EstadoGenerico.Inactivo,
+      });
+      prisma.tx.presentacion.update.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.findUnique.mockResolvedValue(null);
+
+      const service = makeService(prisma);
+      await expect(
+        service.cambiarEstadoPresentacion(10, 5, { estado: EstadoGenerico.Activo }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.tx.precioPresentacion.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the missing principal price when reactivating with precioPrincipal', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.findFirst
+        .mockResolvedValueOnce({
+          idPresentacion: 5,
+          principal: false,
+          estado: EstadoGenerico.Inactivo,
+        })
+        .mockResolvedValueOnce(filaPresentacion());
+      prisma.tx.presentacion.update.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.findUnique.mockResolvedValue(null);
+      prisma.tx.precioPresentacion.create.mockResolvedValue({ idPrecio: 8 });
+
+      const service = makeService(prisma);
+      await service.cambiarEstadoPresentacion(10, 5, {
+        estado: EstadoGenerico.Activo,
+        precioPrincipal: '5.0000',
+      });
+
+      expect(prisma.tx.precioPresentacion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            idListaPrecio: 50,
+            idPresentacion: 5,
+            estado: EstadoGenerico.Activo,
+          }),
+        }),
+      );
+    });
+
+    it('rejects precioPrincipal when deactivating a presentation', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(
+        service.cambiarEstadoPresentacion(10, 5, {
+          estado: EstadoGenerico.Inactivo,
+          precioPrincipal: '1.0000',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('lists presentations with their principal-list price', async () => {
+      const prisma = makePrisma();
+      prisma.producto.findUnique.mockResolvedValue({ idProducto: 10, idListaPrincipal: 50 });
+      prisma.presentacion.findMany.mockResolvedValue([
+        filaPresentacion(),
+        filaPresentacion({ idPresentacion: 6, principal: false, orden: 1 }),
+      ]);
+
+      const service = makeService(prisma);
+      const resultado = await service.listarPresentaciones(10);
+
+      expect(resultado).toHaveLength(2);
+      expect(resultado[0].precioPrincipal).toBe('12.5');
+      expect(resultado[1].principal).toBe(false);
+      expect(prisma.presentacion.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            precios: expect.objectContaining({ where: { idListaPrecio: 50 } }),
+          }),
+        }),
+      );
+    });
+
+    it('returns 404 when the product does not exist and 409 without a principal list', async () => {
+      const prisma = makePrisma();
+      prisma.producto.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        idProducto: 10,
+        idListaPrincipal: null,
+      });
+
+      const service = makeService(prisma);
+      await expect(service.listarPresentaciones(999)).rejects.toThrow(NotFoundException);
+      await expect(service.listarPresentaciones(10)).rejects.toThrow(ConflictException);
     });
   });
 });
