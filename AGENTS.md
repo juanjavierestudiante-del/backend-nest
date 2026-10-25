@@ -75,6 +75,9 @@ pnpm exec prisma generate                      # regenerar cliente
 - El schema completo está en `prisma/schema.prisma`; la fuente de reglas en `docs/schema-final.prisma`.
 - Nunca ejecutar `prisma migrate reset` sin confirmación.
 
+## Decisiones de API
+- `PATCH /admin/productos/:id/presentaciones/:idPresentacion` con `principal: true` cuando ya existe otra presentación principal activa responde `409`: no desmarca la anterior ni la reemplaza.
+
 ## Decisiones de base de datos
 - SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
 - Regla 22: una variante inactiva solo admite movimientos `Ajuste`, `Merma` y `ReversionCancelacion`.
