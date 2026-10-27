@@ -15,6 +15,7 @@ import { ActualizarProductoAtributoDto } from './dto/actualizar-producto-atribut
 import { ActualizarProductoDto } from './dto/actualizar-producto.dto.js';
 import { ActualizarVarianteDto } from './dto/actualizar-variante.dto.js';
 import { CambiarEstadoListaPrecioDto } from './dto/cambiar-estado-lista-precio.dto.js';
+import { CambiarEstadoProductoDto } from './dto/cambiar-estado-producto.dto.js';
 import { CambiarEstadoPresentacionDto } from './dto/cambiar-estado-presentacion.dto.js';
 import { CambiarEstadoPrecioPresentacionDto } from './dto/cambiar-estado-precio-presentacion.dto.js';
 import { CambiarEstadoVarianteDto } from './dto/cambiar-estado-variante.dto.js';
@@ -103,9 +104,11 @@ type ProductoAtributoRow = Prisma.ProductoAtributoGetPayload<{
 
 type ProductoBloqueado = {
   id_producto: number;
+  id_categoria: number;
   id_atributo_principal: number | null;
   id_lista_principal: number | null;
   estado: EstadoProducto;
+  fecha_publicacion: Date | null;
 };
 
 type CampoValor = 'valorTexto' | 'valorNumero' | 'valorBooleano';
@@ -406,6 +409,127 @@ export class ProductosService {
       return toProductoAdminDto(actualizado);
     } catch (error) {
       throw mapCatalogoError(error, 'Ya existe un producto con ese nombre o slug.');
+    }
+  }
+
+  /**
+   * Product lifecycle:
+   * - Borrador -> Activo requires an active category, an active principal list,
+   *   at least one active variant and one active presentation with an active
+   *   price in the principal list.
+   * - Activo/Borrador -> Inactivo|Descontinuado stores the audit fields; the
+   *   database trigger cascades the deactivation to the product's children.
+   * - Inactivo/Descontinuado -> Borrador is the only reverse transition; the
+   *   children are NOT reactivated automatically.
+   * - Repeating the current state is idempotent (200) so concurrent
+   *   activations serialize to 200 + 200 instead of a spurious 409.
+   */
+  async cambiarEstadoProducto(
+    idProducto: number,
+    dto: CambiarEstadoProductoDto,
+    idUsuario: number,
+  ): Promise<ProductoAdminDto> {
+    const desactiva =
+      dto.estado === EstadoProducto.Inactivo || dto.estado === EstadoProducto.Descontinuado;
+    if (!desactiva && dto.motivo !== undefined && dto.motivo !== null) {
+      throw new BadRequestException('motivo solo aplica al desactivar el producto.');
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+
+        if (producto.estado === dto.estado) {
+          const actual = await tx.producto.findUniqueOrThrow({
+            where: { idProducto },
+            select: PRODUCTO_ADMIN_SELECT,
+          });
+          return toProductoAdminDto(actual);
+        }
+
+        if (dto.estado === EstadoProducto.Activo) {
+          if (producto.estado !== EstadoProducto.Borrador) {
+            throw new ConflictException(
+              'Desde Inactivo o Descontinuado solo se puede pasar a Borrador.',
+            );
+          }
+          await this.assertProductoActivable(tx, producto);
+
+          const actualizado = await tx.producto.update({
+            where: { idProducto },
+            data: {
+              estado: EstadoProducto.Activo,
+              // Preserve the first publication date across reactivations.
+              fechaPublicacion: producto.fecha_publicacion ?? new Date(),
+              motivoDesactivacion: null,
+              idUsuarioDesactivo: null,
+              fechaDesactivacion: null,
+            },
+            select: PRODUCTO_ADMIN_SELECT,
+          });
+          return toProductoAdminDto(actualizado);
+        }
+
+        if (dto.estado === EstadoProducto.Borrador) {
+          if (
+            producto.estado !== EstadoProducto.Inactivo &&
+            producto.estado !== EstadoProducto.Descontinuado
+          ) {
+            throw new ConflictException(
+              'Solo un producto Inactivo o Descontinuado puede volver a Borrador.',
+            );
+          }
+
+          const actualizado = await tx.producto.update({
+            where: { idProducto },
+            data: { estado: EstadoProducto.Borrador },
+            select: PRODUCTO_ADMIN_SELECT,
+          });
+          return toProductoAdminDto(actualizado);
+        }
+
+        if (
+          producto.estado !== EstadoProducto.Borrador &&
+          producto.estado !== EstadoProducto.Activo
+        ) {
+          throw new ConflictException(
+            'Desde Inactivo o Descontinuado solo se puede pasar a Borrador.',
+          );
+        }
+
+        const datosDesactivacion = {
+          motivoDesactivacion: dto.motivo ?? null,
+          idUsuarioDesactivo: idUsuario,
+          fechaDesactivacion: new Date(),
+        };
+
+        // The cascade trigger only reacts to the transition into Inactivo, so a
+        // Descontinuado product goes through Inactivo first to deactivate its
+        // children as well.
+        if (dto.estado === EstadoProducto.Descontinuado) {
+          await tx.producto.update({
+            where: { idProducto },
+            data: { ...datosDesactivacion, estado: EstadoProducto.Inactivo },
+            select: { idProducto: true },
+          });
+          const descontinuado = await tx.producto.update({
+            where: { idProducto },
+            data: { estado: EstadoProducto.Descontinuado },
+            select: PRODUCTO_ADMIN_SELECT,
+          });
+          return toProductoAdminDto(descontinuado);
+        }
+
+        const actualizado = await tx.producto.update({
+          where: { idProducto },
+          data: { ...datosDesactivacion, estado: dto.estado },
+          select: PRODUCTO_ADMIN_SELECT,
+        });
+        return toProductoAdminDto(actualizado);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error);
     }
   }
 
@@ -915,6 +1039,14 @@ export class ProductosService {
           throw new ConflictException(
             'La lista principal no se puede desactivar mientras el producto no esté Inactivo.',
           );
+        }
+
+        if (dto.estado === EstadoGenerico.Activo && idListaPrecio === idListaPrincipal) {
+          if (producto.estado !== EstadoProducto.Borrador) {
+            throw new ConflictException(
+              'La lista principal solo se puede reactivar con el producto en Borrador.',
+            );
+          }
         }
 
         const actualizada = await tx.listaPrecio.update({
@@ -1593,12 +1725,63 @@ export class ProductosService {
     idProducto: number,
   ): Promise<ProductoBloqueado | null> {
     const filas = await tx.$queryRaw<ProductoBloqueado[]>(Prisma.sql`
-      SELECT id_producto, id_atributo_principal, id_lista_principal, estado
+      SELECT id_producto, id_categoria, id_atributo_principal, id_lista_principal,
+             estado, fecha_publicacion
         FROM producto
        WHERE id_producto = ${idProducto}
        FOR UPDATE
     `);
     return filas[0] ?? null;
+  }
+
+  private async assertProductoActivable(
+    tx: Prisma.TransactionClient,
+    producto: ProductoBloqueado,
+  ): Promise<void> {
+    const categoria = await tx.categoria.findUnique({
+      where: { idCategoria: producto.id_categoria },
+      select: { estado: true },
+    });
+    if (!categoria) throw new NotFoundException('Categoría no encontrada.');
+    if (categoria.estado !== EstadoGenerico.Activo) {
+      throw new ConflictException('No se puede activar un producto en una categoría inactiva.');
+    }
+
+    const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+    const lista = await tx.listaPrecio.findFirst({
+      where: { idListaPrecio: idListaPrincipal, idProducto: producto.id_producto },
+      select: { estado: true },
+    });
+    if (!lista) throw new ConflictException('El producto no tiene lista principal.');
+    if (lista.estado !== EstadoGenerico.Activo) {
+      throw new ConflictException(
+        'La lista de precio principal debe estar activa para activar el producto.',
+      );
+    }
+
+    const variantesActivas = await tx.productoVariante.count({
+      where: { idProducto: producto.id_producto, estado: EstadoGenerico.Activo },
+    });
+    if (variantesActivas === 0) {
+      throw new ConflictException(
+        'El producto necesita al menos una variante activa para activarse.',
+      );
+    }
+
+    const presentacionesActivas = await tx.presentacion.count({
+      where: {
+        idProducto: producto.id_producto,
+        estado: EstadoGenerico.Activo,
+        precios: {
+          some: { idListaPrecio: idListaPrincipal, estado: EstadoGenerico.Activo },
+        },
+      },
+    });
+    if (presentacionesActivas === 0) {
+      throw new ConflictException(
+        'El producto necesita al menos una presentación activa con precio activo en la lista principal.',
+      );
+    }
   }
 
   private assertProductoEditable(estado: EstadoProducto, recurso = 'atributos'): void {

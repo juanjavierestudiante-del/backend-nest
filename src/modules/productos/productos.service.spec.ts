@@ -19,6 +19,7 @@ function makePrisma() {
       create: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      count: jest.fn(),
     },
     precioPresentacion: {
       create: jest.fn(),
@@ -36,11 +37,15 @@ function makePrisma() {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+      count: jest.fn(),
     },
     valorAtributo: {
       findUnique: jest.fn(),
     },
     marca: {
+      findUnique: jest.fn(),
+    },
+    categoria: {
       findUnique: jest.fn(),
     },
     atributo: {
@@ -982,6 +987,25 @@ describe('ProductosService', () => {
       expect(prisma.tx.listaPrecio.update).not.toHaveBeenCalled();
     });
 
+    it('only reactivates the principal list with the product in Borrador', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquear(prisma, EstadoProducto.Activo);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ idListaPrecio: 50 });
+      await expect(
+        service.cambiarEstadoListaPrecio(10, 50, { estado: EstadoGenerico.Activo }),
+      ).rejects.toThrow('solo se puede reactivar con el producto en Borrador');
+      expect(prisma.tx.listaPrecio.update).not.toHaveBeenCalled();
+
+      bloquear(prisma, EstadoProducto.Borrador);
+      prisma.tx.listaPrecio.update.mockResolvedValue(filaLista({ estado: EstadoGenerico.Activo }));
+      const resultado = await service.cambiarEstadoListaPrecio(10, 50, {
+        estado: EstadoGenerico.Activo,
+      });
+      expect(resultado.estado).toBe(EstadoGenerico.Activo);
+    });
+
     it('deactivates a secondary list and leaves the price cascade to the database', async () => {
       const prisma = makePrisma();
       bloquear(prisma);
@@ -1550,6 +1574,253 @@ describe('ProductosService', () => {
       expect(resultado).toHaveLength(2);
       expect(resultado[0].valor).toBe('Rojo');
       expect(resultado[1].sku).toBe('P00010-002');
+    });
+  });
+
+  describe('product state', () => {
+    function filaProducto(overrides: Record<string, unknown> = {}) {
+      return {
+        idProducto: 10,
+        idCategoria: 3,
+        idAtributoPrincipal: null,
+        idListaPrincipal: 50,
+        nombre: 'Producto',
+        slug: 'producto',
+        descripcionCorta: null,
+        descripcion: null,
+        destacado: false,
+        rating: null,
+        metaTitulo: null,
+        metaDescripcion: null,
+        estado: EstadoProducto.Borrador,
+        motivoDesactivacion: null,
+        idUsuarioDesactivo: null,
+        fechaDesactivacion: null,
+        fechaRegistro: new Date(),
+        fechaActualizacion: new Date(),
+        fechaPublicacion: null,
+        categoria: { idCategoria: 3, nombre: 'Cat', slug: 'cat' },
+        atributoPrincipal: null,
+        ...overrides,
+      };
+    }
+
+    function bloquearProducto(
+      prisma: ReturnType<typeof makePrisma>,
+      estado: EstadoProducto = EstadoProducto.Borrador,
+      overrides: Record<string, unknown> = {},
+    ) {
+      prisma.tx.$queryRaw.mockResolvedValue([
+        {
+          id_producto: 10,
+          id_categoria: 3,
+          id_atributo_principal: null,
+          id_lista_principal: 50,
+          estado,
+          fecha_publicacion: null,
+          ...overrides,
+        },
+      ]);
+    }
+
+    function hijosValidos(prisma: ReturnType<typeof makePrisma>) {
+      prisma.tx.categoria.findUnique.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.productoVariante.count.mockResolvedValue(1);
+      prisma.tx.presentacion.count.mockResolvedValue(1);
+    }
+
+    it('activates a draft and records the first publication date', async () => {
+      const prisma = makePrisma();
+      bloquearProducto(prisma);
+      hijosValidos(prisma);
+      prisma.tx.producto.update.mockResolvedValue(
+        filaProducto({ estado: EstadoProducto.Activo, fechaPublicacion: new Date() }),
+      );
+
+      const service = makeService(prisma);
+      const resultado = await service.cambiarEstadoProducto(
+        10,
+        { estado: EstadoProducto.Activo },
+        77,
+      );
+
+      expect(prisma.tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.tx.producto.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            estado: EstadoProducto.Activo,
+            fechaPublicacion: expect.any(Date),
+            motivoDesactivacion: null,
+            idUsuarioDesactivo: null,
+            fechaDesactivacion: null,
+          }),
+        }),
+      );
+      expect(resultado.estado).toBe(EstadoProducto.Activo);
+    });
+
+    it('preserves the first publication date on reactivation', async () => {
+      const prisma = makePrisma();
+      const primera = new Date('2025-01-01T00:00:00.000Z');
+      bloquearProducto(prisma, EstadoProducto.Borrador, { fecha_publicacion: primera });
+      hijosValidos(prisma);
+      prisma.tx.producto.update.mockResolvedValue(
+        filaProducto({ estado: EstadoProducto.Activo, fechaPublicacion: primera }),
+      );
+
+      const service = makeService(prisma);
+      await service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77);
+
+      expect(prisma.tx.producto.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fechaPublicacion: primera }),
+        }),
+      );
+    });
+
+    it('prevalidates category, principal list, variants and presentations', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquearProducto(prisma);
+      hijosValidos(prisma);
+      prisma.tx.categoria.findUnique.mockResolvedValue({ estado: EstadoGenerico.Inactivo });
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77),
+      ).rejects.toThrow('No se puede activar un producto en una categoría inactiva.');
+
+      bloquearProducto(prisma);
+      hijosValidos(prisma);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Inactivo });
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77),
+      ).rejects.toThrow('La lista de precio principal debe estar activa');
+
+      bloquearProducto(prisma);
+      hijosValidos(prisma);
+      prisma.tx.productoVariante.count.mockResolvedValue(0);
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77),
+      ).rejects.toThrow('al menos una variante activa');
+
+      bloquearProducto(prisma);
+      hijosValidos(prisma);
+      prisma.tx.presentacion.count.mockResolvedValue(0);
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77),
+      ).rejects.toThrow('presentación activa con precio activo');
+
+      expect(prisma.tx.producto.update).not.toHaveBeenCalled();
+    });
+
+    it('stores the deactivation audit fields', async () => {
+      const prisma = makePrisma();
+      bloquearProducto(prisma, EstadoProducto.Activo);
+      prisma.tx.producto.update.mockResolvedValue(
+        filaProducto({ estado: EstadoProducto.Inactivo }),
+      );
+
+      const service = makeService(prisma);
+      await service.cambiarEstadoProducto(
+        10,
+        { estado: EstadoProducto.Inactivo, motivo: 'Sin stock' },
+        77,
+      );
+
+      expect(prisma.tx.producto.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            estado: EstadoProducto.Inactivo,
+            motivoDesactivacion: 'Sin stock',
+            idUsuarioDesactivo: 77,
+            fechaDesactivacion: expect.any(Date),
+          }),
+        }),
+      );
+    });
+
+    it('routes Descontinuado through Inactivo so the trigger cascades', async () => {
+      const prisma = makePrisma();
+      bloquearProducto(prisma, EstadoProducto.Activo);
+      prisma.tx.producto.update
+        .mockResolvedValueOnce({ idProducto: 10 })
+        .mockResolvedValueOnce(filaProducto({ estado: EstadoProducto.Descontinuado }));
+
+      const service = makeService(prisma);
+      await service.cambiarEstadoProducto(
+        10,
+        { estado: EstadoProducto.Descontinuado, motivo: 'Obsoleto' },
+        77,
+      );
+
+      expect(prisma.tx.producto.update).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          data: expect.objectContaining({
+            estado: EstadoProducto.Inactivo,
+            motivoDesactivacion: 'Obsoleto',
+            idUsuarioDesactivo: 77,
+            fechaDesactivacion: expect.any(Date),
+          }),
+        }),
+      );
+      expect(prisma.tx.producto.update).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ data: { estado: EstadoProducto.Descontinuado } }),
+      );
+    });
+
+    it('only allows Inactivo/Descontinuado to return to Borrador', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquearProducto(prisma, EstadoProducto.Inactivo);
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo }, 77),
+      ).rejects.toThrow('Desde Inactivo o Descontinuado solo se puede pasar a Borrador.');
+
+      bloquearProducto(prisma, EstadoProducto.Inactivo);
+      prisma.tx.producto.update.mockResolvedValue(filaProducto({ estado: EstadoProducto.Borrador }));
+      const resultado = await service.cambiarEstadoProducto(
+        10,
+        { estado: EstadoProducto.Borrador },
+        77,
+      );
+      expect(resultado.estado).toBe(EstadoProducto.Borrador);
+
+      bloquearProducto(prisma, EstadoProducto.Activo);
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Borrador }, 77),
+      ).rejects.toThrow('Solo un producto Inactivo o Descontinuado puede volver a Borrador.');
+    });
+
+    it('treats repeating the active state as an idempotent success', async () => {
+      const prisma = makePrisma();
+      bloquearProducto(prisma, EstadoProducto.Activo);
+      prisma.tx.producto.findUniqueOrThrow.mockResolvedValue(
+        filaProducto({ estado: EstadoProducto.Activo }),
+      );
+
+      const service = makeService(prisma);
+      const resultado = await service.cambiarEstadoProducto(
+        10,
+        { estado: EstadoProducto.Activo },
+        77,
+      );
+
+      expect(resultado.estado).toBe(EstadoProducto.Activo);
+      expect(prisma.tx.producto.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a motivo when the product is not being deactivated', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(
+        service.cambiarEstadoProducto(10, { estado: EstadoProducto.Activo, motivo: 'x' }, 77),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 });

@@ -12,8 +12,10 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { RolUsuario } from '@prisma/client';
+import { CurrentUser, type AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { ActualizarProductoDto } from './dto/actualizar-producto.dto.js';
+import { CambiarEstadoProductoDto } from './dto/cambiar-estado-producto.dto.js';
 import { CrearProductoDto } from './dto/crear-producto.dto.js';
 import { ListarProductosAdminDto } from './dto/listar-productos-admin.dto.js';
 import { ProductoAdminDto, ProductoAdminListadoDto } from './dto/producto.dto.js';
@@ -60,6 +62,18 @@ export class ProductosAdminController {
     @Body() dto: ActualizarProductoDto,
   ): Promise<ProductoRespuestaDto> {
     const data = await this.productosService.actualizar(id, dto);
+    return { data };
+  }
+
+  @Patch(':id/estado')
+  @Roles(RolUsuario.ADMIN)
+  @ApiOkResponse({ type: ProductoRespuestaDto })
+  async cambiarEstado(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CambiarEstadoProductoDto,
+    @CurrentUser() user: AuthUser,
+  ): Promise<ProductoRespuestaDto> {
+    const data = await this.productosService.cambiarEstadoProducto(id, dto, user.sub);
     return { data };
   }
 }
