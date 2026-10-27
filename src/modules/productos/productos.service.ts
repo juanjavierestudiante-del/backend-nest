@@ -8,15 +8,23 @@ import { EstadoGenerico, EstadoProducto, Prisma, TipoAtributo } from '@prisma/cl
 import { mapCatalogoError } from '../../common/utils/catalogo-error.util.js';
 import { generarSlug } from '../../common/utils/slug.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { ActualizarListaPrecioDto } from './dto/actualizar-lista-precio.dto.js';
 import { ActualizarPresentacionDto } from './dto/actualizar-presentacion.dto.js';
+import { ActualizarPrecioPresentacionDto } from './dto/actualizar-precio-presentacion.dto.js';
 import { ActualizarProductoAtributoDto } from './dto/actualizar-producto-atributo.dto.js';
 import { ActualizarProductoDto } from './dto/actualizar-producto.dto.js';
+import { CambiarEstadoListaPrecioDto } from './dto/cambiar-estado-lista-precio.dto.js';
 import { CambiarEstadoPresentacionDto } from './dto/cambiar-estado-presentacion.dto.js';
+import { CambiarEstadoPrecioPresentacionDto } from './dto/cambiar-estado-precio-presentacion.dto.js';
+import { CrearListaPrecioDto } from './dto/crear-lista-precio.dto.js';
 import { CrearPresentacionDto, DECIMAL_POSITIVO_12_4 } from './dto/crear-presentacion.dto.js';
+import { CrearPrecioPresentacionDto } from './dto/crear-precio-presentacion.dto.js';
 import { CrearProductoAtributoDto } from './dto/crear-producto-atributo.dto.js';
 import { CrearProductoDto } from './dto/crear-producto.dto.js';
+import { ListaPrecioAdminDto } from './dto/lista-precio.dto.js';
 import { ListarProductosAdminDto } from './dto/listar-productos-admin.dto.js';
 import { PresentacionAdminDto } from './dto/presentacion.dto.js';
+import { PrecioPresentacionAdminDto } from './dto/precio-presentacion.dto.js';
 import { ProductoAtributoDto } from './dto/producto-atributo.dto.js';
 import { ProductoAdminDto, ProductoAdminListadoDto } from './dto/producto.dto.js';
 
@@ -158,6 +166,60 @@ export function toPresentacionAdminDto(row: PresentacionRow): PresentacionAdminD
     idPrecioPrincipal: precio?.idPrecio ?? null,
     precioPrincipal: precio ? precio.precioUnitario.toString() : null,
     estadoPrecioPrincipal: precio?.estado ?? null,
+  };
+}
+
+const LISTA_PRECIO_SELECT = {
+  idListaPrecio: true,
+  idProducto: true,
+  nombre: true,
+  orden: true,
+  estado: true,
+  fechaCreacion: true,
+  fechaActualizacion: true,
+} satisfies Prisma.ListaPrecioSelect;
+
+type ListaPrecioRow = Prisma.ListaPrecioGetPayload<{ select: typeof LISTA_PRECIO_SELECT }>;
+
+export function toListaPrecioAdminDto(
+  row: ListaPrecioRow,
+  esPrincipal: boolean,
+): ListaPrecioAdminDto {
+  return {
+    idListaPrecio: row.idListaPrecio,
+    idProducto: row.idProducto,
+    nombre: row.nombre,
+    orden: row.orden,
+    estado: row.estado,
+    esPrincipal,
+    fechaCreacion: row.fechaCreacion,
+    fechaActualizacion: row.fechaActualizacion,
+  };
+}
+
+const PRECIO_PRESENTACION_SELECT = {
+  idPrecio: true,
+  idListaPrecio: true,
+  idPresentacion: true,
+  precioUnitario: true,
+  estado: true,
+  presentacion: { select: { nombre: true } },
+} satisfies Prisma.PrecioPresentacionSelect;
+
+type PrecioPresentacionRow = Prisma.PrecioPresentacionGetPayload<{
+  select: typeof PRECIO_PRESENTACION_SELECT;
+}>;
+
+export function toPrecioPresentacionAdminDto(
+  row: PrecioPresentacionRow,
+): PrecioPresentacionAdminDto {
+  return {
+    idPrecio: row.idPrecio,
+    idListaPrecio: row.idListaPrecio,
+    idPresentacion: row.idPresentacion,
+    presentacionNombre: row.presentacion.nombre,
+    precioUnitario: row.precioUnitario.toString(),
+    estado: row.estado,
   };
 }
 
@@ -683,6 +745,338 @@ export class ProductosService {
     }
   }
 
+  async listarListasPrecio(idProducto: number): Promise<ListaPrecioAdminDto[]> {
+    const producto = await this.prisma.producto.findUnique({
+      where: { idProducto },
+      select: { idProducto: true, idListaPrincipal: true },
+    });
+    if (!producto) throw new NotFoundException('Producto no encontrado.');
+
+    const idListaPrincipal = this.requerirListaPrincipal(producto.idListaPrincipal);
+    const filas = await this.prisma.listaPrecio.findMany({
+      where: { idProducto },
+      orderBy: [{ orden: 'asc' }, { idListaPrecio: 'asc' }],
+      select: LISTA_PRECIO_SELECT,
+    });
+    return filas.map((fila) =>
+      toListaPrecioAdminDto(fila, fila.idListaPrecio === idListaPrincipal),
+    );
+  }
+
+  async crearListaPrecio(
+    idProducto: number,
+    dto: CrearListaPrecioDto,
+  ): Promise<ListaPrecioAdminDto> {
+    const nombre = dto.nombre.trim();
+    if (!nombre) {
+      throw new BadRequestException('El nombre de la lista no puede estar vacío.');
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'listas de precio');
+        const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+
+        await this.assertNombreListaDisponible(tx, idProducto, nombre);
+
+        const creada = await tx.listaPrecio.create({
+          data: {
+            idProducto,
+            nombre,
+            orden: dto.orden ?? 0,
+            estado: EstadoGenerico.Activo,
+          },
+          select: LISTA_PRECIO_SELECT,
+        });
+        return toListaPrecioAdminDto(creada, creada.idListaPrecio === idListaPrincipal);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error, 'Ya existe una lista de precio con ese nombre.');
+    }
+  }
+
+  async actualizarListaPrecio(
+    idProducto: number,
+    idListaPrecio: number,
+    dto: ActualizarListaPrecioDto,
+  ): Promise<ListaPrecioAdminDto> {
+    if (Object.keys(dto).length === 0) {
+      throw new BadRequestException('Debe indicar al menos un campo para actualizar.');
+    }
+    const nombre = dto.nombre !== undefined ? dto.nombre.trim() : undefined;
+    if (nombre !== undefined && !nombre) {
+      throw new BadRequestException('El nombre de la lista no puede estar vacío.');
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'listas de precio');
+        const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+
+        const actual = await tx.listaPrecio.findFirst({
+          where: { idListaPrecio, idProducto },
+          select: { idListaPrecio: true, nombre: true },
+        });
+        if (!actual) throw new NotFoundException('Lista de precio no encontrada.');
+
+        const esPrincipal = idListaPrecio === idListaPrincipal;
+        if (esPrincipal && nombre !== undefined && nombre !== actual.nombre) {
+          throw new ConflictException(
+            'La lista principal no se puede renombrar; solo se puede cambiar su orden.',
+          );
+        }
+
+        if (nombre !== undefined && !esPrincipal) {
+          await this.assertNombreListaDisponible(tx, idProducto, nombre, idListaPrecio);
+        }
+
+        const actualizada = await tx.listaPrecio.update({
+          where: { idListaPrecio },
+          data: {
+            ...(nombre !== undefined && !esPrincipal ? { nombre } : {}),
+            ...(dto.orden !== undefined ? { orden: dto.orden } : {}),
+          },
+          select: LISTA_PRECIO_SELECT,
+        });
+        return toListaPrecioAdminDto(
+          actualizada,
+          actualizada.idListaPrecio === idListaPrincipal,
+        );
+      });
+    } catch (error) {
+      throw mapCatalogoError(error, 'Ya existe una lista de precio con ese nombre.');
+    }
+  }
+
+  async cambiarEstadoListaPrecio(
+    idProducto: number,
+    idListaPrecio: number,
+    dto: CambiarEstadoListaPrecioDto,
+  ): Promise<ListaPrecioAdminDto> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'listas de precio');
+        const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+
+        const actual = await tx.listaPrecio.findFirst({
+          where: { idListaPrecio, idProducto },
+          select: { idListaPrecio: true },
+        });
+        if (!actual) throw new NotFoundException('Lista de precio no encontrada.');
+
+        if (
+          dto.estado === EstadoGenerico.Inactivo &&
+          idListaPrecio === idListaPrincipal
+        ) {
+          throw new ConflictException(
+            'La lista principal no se puede desactivar mientras el producto no esté Inactivo.',
+          );
+        }
+
+        const actualizada = await tx.listaPrecio.update({
+          where: { idListaPrecio },
+          data: { estado: dto.estado },
+          select: LISTA_PRECIO_SELECT,
+        });
+        return toListaPrecioAdminDto(
+          actualizada,
+          actualizada.idListaPrecio === idListaPrincipal,
+        );
+      });
+    } catch (error) {
+      throw mapCatalogoError(error);
+    }
+  }
+
+  async listarPreciosPresentacion(
+    idProducto: number,
+    idListaPrecio: number,
+  ): Promise<PrecioPresentacionAdminDto[]> {
+    const producto = await this.prisma.producto.findUnique({
+      where: { idProducto },
+      select: { idProducto: true },
+    });
+    if (!producto) throw new NotFoundException('Producto no encontrado.');
+
+    const lista = await this.prisma.listaPrecio.findFirst({
+      where: { idListaPrecio, idProducto },
+      select: { idListaPrecio: true },
+    });
+    if (!lista) throw new NotFoundException('Lista de precio no encontrada.');
+
+    const filas = await this.prisma.precioPresentacion.findMany({
+      where: { idListaPrecio },
+      orderBy: [{ presentacion: { orden: 'asc' } }, { idPresentacion: 'asc' }],
+      select: PRECIO_PRESENTACION_SELECT,
+    });
+    return filas.map(toPrecioPresentacionAdminDto);
+  }
+
+  async crearPrecioPresentacion(
+    idProducto: number,
+    idListaPrecio: number,
+    dto: CrearPrecioPresentacionDto,
+  ): Promise<PrecioPresentacionAdminDto> {
+    const precioUnitario = this.parsearPrecioUnitario(dto.precioUnitario);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'precios');
+
+        const lista = await tx.listaPrecio.findFirst({
+          where: { idListaPrecio, idProducto },
+          select: { idListaPrecio: true, estado: true },
+        });
+        if (!lista) throw new NotFoundException('Lista de precio no encontrada.');
+
+        const presentacion = await tx.presentacion.findFirst({
+          where: { idPresentacion: dto.idPresentacion, idProducto },
+          select: { idPresentacion: true, estado: true },
+        });
+        if (!presentacion) throw new NotFoundException('Presentación no encontrada.');
+
+        if (
+          lista.estado !== EstadoGenerico.Activo ||
+          presentacion.estado !== EstadoGenerico.Activo
+        ) {
+          throw new ConflictException(
+            'La lista y la presentación deben estar activas para crear un precio activo.',
+          );
+        }
+
+        const existente = await tx.precioPresentacion.findUnique({
+          where: {
+            idListaPrecio_idPresentacion: {
+              idListaPrecio,
+              idPresentacion: dto.idPresentacion,
+            },
+          },
+          select: { idPrecio: true },
+        });
+        if (existente) {
+          throw new ConflictException('La presentación ya tiene un precio en esa lista.');
+        }
+
+        const creado = await tx.precioPresentacion.create({
+          data: {
+            idListaPrecio,
+            idPresentacion: dto.idPresentacion,
+            precioUnitario,
+            estado: EstadoGenerico.Activo,
+          },
+          select: PRECIO_PRESENTACION_SELECT,
+        });
+        return toPrecioPresentacionAdminDto(creado);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error, 'La presentación ya tiene un precio en esa lista.');
+    }
+  }
+
+  async actualizarPrecioPresentacion(
+    idProducto: number,
+    idListaPrecio: number,
+    idPrecio: number,
+    dto: ActualizarPrecioPresentacionDto,
+  ): Promise<PrecioPresentacionAdminDto> {
+    const precioUnitario = this.parsearPrecioUnitario(dto.precioUnitario);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'precios');
+
+        const lista = await tx.listaPrecio.findFirst({
+          where: { idListaPrecio, idProducto },
+          select: { idListaPrecio: true },
+        });
+        if (!lista) throw new NotFoundException('Lista de precio no encontrada.');
+
+        const actual = await tx.precioPresentacion.findFirst({
+          where: { idPrecio, idListaPrecio },
+          select: { idPrecio: true },
+        });
+        if (!actual) throw new NotFoundException('Precio no encontrado.');
+
+        const actualizado = await tx.precioPresentacion.update({
+          where: { idPrecio },
+          data: { precioUnitario },
+          select: PRECIO_PRESENTACION_SELECT,
+        });
+        return toPrecioPresentacionAdminDto(actualizado);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error);
+    }
+  }
+
+  async cambiarEstadoPrecioPresentacion(
+    idProducto: number,
+    idListaPrecio: number,
+    idPrecio: number,
+    dto: CambiarEstadoPrecioPresentacionDto,
+  ): Promise<PrecioPresentacionAdminDto> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'precios');
+        const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+
+        const lista = await tx.listaPrecio.findFirst({
+          where: { idListaPrecio, idProducto },
+          select: { idListaPrecio: true, estado: true },
+        });
+        if (!lista) throw new NotFoundException('Lista de precio no encontrada.');
+
+        const actual = await tx.precioPresentacion.findFirst({
+          where: { idPrecio, idListaPrecio },
+          select: {
+            idPrecio: true,
+            presentacion: { select: { estado: true } },
+          },
+        });
+        if (!actual) throw new NotFoundException('Precio no encontrado.');
+
+        if (dto.estado === EstadoGenerico.Activo) {
+          if (
+            lista.estado !== EstadoGenerico.Activo ||
+            actual.presentacion.estado !== EstadoGenerico.Activo
+          ) {
+            throw new ConflictException(
+              'No se puede activar un precio bajo una lista o presentación inactiva.',
+            );
+          }
+        } else if (
+          idListaPrecio === idListaPrincipal &&
+          actual.presentacion.estado === EstadoGenerico.Activo
+        ) {
+          throw new ConflictException(
+            'No se puede quitar el precio de la lista principal de una presentación activa.',
+          );
+        }
+
+        const actualizado = await tx.precioPresentacion.update({
+          where: { idPrecio },
+          data: { estado: dto.estado },
+          select: PRECIO_PRESENTACION_SELECT,
+        });
+        return toPrecioPresentacionAdminDto(actualizado);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error);
+    }
+  }
+
   private async obtenerPresentacion(
     tx: Prisma.TransactionClient,
     idProducto: number,
@@ -794,6 +1188,46 @@ export class ProductosService {
       throw new BadRequestException('precioPrincipal debe ser mayor que cero.');
     }
     return precio;
+  }
+
+  private parsearPrecioUnitario(valor: string): Prisma.Decimal {
+    const texto = valor.trim();
+    if (!DECIMAL_POSITIVO_12_4.test(texto)) {
+      throw new BadRequestException(
+        'precioUnitario debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
+      );
+    }
+    const precio = new Prisma.Decimal(texto);
+    if (precio.lte(0)) {
+      throw new BadRequestException('precioUnitario debe ser mayor que cero.');
+    }
+    return precio;
+  }
+
+  /**
+   * Case-insensitive uniqueness under the product lock. The database unique
+   * index is case-sensitive, so the lock serializes same-case and mixed-case
+   * concurrent creations alike.
+   */
+  private async assertNombreListaDisponible(
+    tx: Prisma.TransactionClient,
+    idProducto: number,
+    nombre: string,
+    excluirIdListaPrecio?: number,
+  ): Promise<void> {
+    const existente = await tx.listaPrecio.findFirst({
+      where: {
+        idProducto,
+        nombre: { equals: nombre, mode: 'insensitive' },
+        ...(excluirIdListaPrecio !== undefined
+          ? { idListaPrecio: { not: excluirIdListaPrecio } }
+          : {}),
+      },
+      select: { idListaPrecio: true },
+    });
+    if (existente) {
+      throw new ConflictException('Ya existe una lista de precio con ese nombre.');
+    }
   }
 
   /**
