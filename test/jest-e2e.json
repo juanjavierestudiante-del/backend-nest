@@ -10,5 +10,5 @@
     "^(\\.{1,2}/.*)\\.js$": "$1"
   },
   "setupFiles": ["<rootDir>/setup-e2e.ts"],
-  "testTimeout": 60000
+  "testTimeout": 180000
 }

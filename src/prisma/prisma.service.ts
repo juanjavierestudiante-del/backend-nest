@@ -3,6 +3,36 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaNeon } from '@prisma/adapter-neon';
 
+export const DEFAULT_TX_TIMEOUT_MS = 5_000;
+export const DEFAULT_TX_MAX_WAIT_MS = 2_000;
+
+export type OpcionesTransaccion = { timeout: number; maxWait: number };
+
+function leerEnteroPositivo(valor: unknown, porDefecto: number): number {
+  if (valor === undefined || valor === null) return porDefecto;
+  if (typeof valor === 'string' && valor.trim() === '') return porDefecto;
+  const numero = typeof valor === 'number' ? valor : Number(valor);
+  return Number.isFinite(numero) && numero > 0 ? numero : porDefecto;
+}
+
+/**
+ * Interactive-transaction limits for this Prisma client. The defaults match
+ * Prisma's own (5 s timeout / 2 s maxWait); the e2e environment raises them
+ * because a hosted Neon branch can add noticeable latency to every query.
+ */
+export function resolverOpcionesTransaccion(config: ConfigService): OpcionesTransaccion {
+  return {
+    timeout: leerEnteroPositivo(
+      config.get<unknown>('PRISMA_TX_TIMEOUT_MS'),
+      DEFAULT_TX_TIMEOUT_MS,
+    ),
+    maxWait: leerEnteroPositivo(
+      config.get<unknown>('PRISMA_TX_MAX_WAIT_MS'),
+      DEFAULT_TX_MAX_WAIT_MS,
+    ),
+  };
+}
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
@@ -30,6 +60,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     super({
       adapter,
+      transactionOptions: resolverOpcionesTransaccion(config),
       log: logQueries
         ? [{ emit: 'event', level: 'query' }, 'warn', 'error']
         : ['warn', 'error'],
