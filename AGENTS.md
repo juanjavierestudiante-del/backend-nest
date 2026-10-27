@@ -77,6 +77,9 @@ pnpm exec prisma generate                      # regenerar cliente
 
 ## Decisiones de API
 - `PATCH /admin/productos/:id/presentaciones/:idPresentacion` con `principal: true` cuando ya existe otra presentación principal activa responde `409`: no desmarca la anterior ni la reemplaza.
+- La lista de precio principal no se renombra ni se desactiva: solo se puede cambiar su `orden`. Renombrarla responde `409` y desactivarla responde `409` mientras el producto no esté Inactivo.
+- El `PATCH` de una lista secundaria solo modifica esa lista; nunca altera la principal.
+- No se puede quitar (desactivar) el precio de la lista principal de una presentación activa: el servicio lo prevalida y responde `409` con un mensaje claro; el trigger diferido queda como red de seguridad.
 
 ## Decisiones de base de datos
 - SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
