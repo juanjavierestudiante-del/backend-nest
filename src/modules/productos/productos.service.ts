@@ -13,20 +13,24 @@ import { ActualizarPresentacionDto } from './dto/actualizar-presentacion.dto.js'
 import { ActualizarPrecioPresentacionDto } from './dto/actualizar-precio-presentacion.dto.js';
 import { ActualizarProductoAtributoDto } from './dto/actualizar-producto-atributo.dto.js';
 import { ActualizarProductoDto } from './dto/actualizar-producto.dto.js';
+import { ActualizarVarianteDto } from './dto/actualizar-variante.dto.js';
 import { CambiarEstadoListaPrecioDto } from './dto/cambiar-estado-lista-precio.dto.js';
 import { CambiarEstadoPresentacionDto } from './dto/cambiar-estado-presentacion.dto.js';
 import { CambiarEstadoPrecioPresentacionDto } from './dto/cambiar-estado-precio-presentacion.dto.js';
+import { CambiarEstadoVarianteDto } from './dto/cambiar-estado-variante.dto.js';
 import { CrearListaPrecioDto } from './dto/crear-lista-precio.dto.js';
 import { CrearPresentacionDto, DECIMAL_POSITIVO_12_4 } from './dto/crear-presentacion.dto.js';
 import { CrearPrecioPresentacionDto } from './dto/crear-precio-presentacion.dto.js';
 import { CrearProductoAtributoDto } from './dto/crear-producto-atributo.dto.js';
 import { CrearProductoDto } from './dto/crear-producto.dto.js';
+import { CrearVarianteDto, DECIMAL_POSITIVO_10_2 } from './dto/crear-variante.dto.js';
 import { ListaPrecioAdminDto } from './dto/lista-precio.dto.js';
 import { ListarProductosAdminDto } from './dto/listar-productos-admin.dto.js';
 import { PresentacionAdminDto } from './dto/presentacion.dto.js';
 import { PrecioPresentacionAdminDto } from './dto/precio-presentacion.dto.js';
 import { ProductoAtributoDto } from './dto/producto-atributo.dto.js';
 import { ProductoAdminDto, ProductoAdminListadoDto } from './dto/producto.dto.js';
+import { VarianteAdminDto } from './dto/variante.dto.js';
 
 export const PRODUCTO_ADMIN_SELECT = {
   idProducto: true,
@@ -219,6 +223,40 @@ export function toPrecioPresentacionAdminDto(
     idPresentacion: row.idPresentacion,
     presentacionNombre: row.presentacion.nombre,
     precioUnitario: row.precioUnitario.toString(),
+    estado: row.estado,
+  };
+}
+
+const VARIANTE_SELECT = {
+  idVariante: true,
+  idProducto: true,
+  idValor: true,
+  idListaPrecio: true,
+  idMarca: true,
+  sku: true,
+  codigoBarras: true,
+  peso: true,
+  estado: true,
+  valor: { select: { valor: true } },
+  listaPrecio: { select: { nombre: true } },
+  marca: { select: { nombre: true } },
+} satisfies Prisma.ProductoVarianteSelect;
+
+type VarianteRow = Prisma.ProductoVarianteGetPayload<{ select: typeof VARIANTE_SELECT }>;
+
+export function toVarianteAdminDto(row: VarianteRow): VarianteAdminDto {
+  return {
+    idVariante: row.idVariante,
+    idProducto: row.idProducto,
+    idValor: row.idValor,
+    valor: row.valor?.valor ?? null,
+    idListaPrecio: row.idListaPrecio,
+    listaPrecioNombre: row.listaPrecio.nombre,
+    idMarca: row.idMarca,
+    marcaNombre: row.marca?.nombre ?? null,
+    sku: row.sku,
+    codigoBarras: row.codigoBarras,
+    peso: row.peso?.toString() ?? null,
     estado: row.estado,
   };
 }
@@ -1077,6 +1115,197 @@ export class ProductosService {
     }
   }
 
+  async listarVariantes(idProducto: number): Promise<VarianteAdminDto[]> {
+    const producto = await this.prisma.producto.findUnique({
+      where: { idProducto },
+      select: { idProducto: true },
+    });
+    if (!producto) throw new NotFoundException('Producto no encontrado.');
+
+    const filas = await this.prisma.productoVariante.findMany({
+      where: { idProducto },
+      orderBy: { idVariante: 'asc' },
+      select: VARIANTE_SELECT,
+    });
+    return filas.map(toVarianteAdminDto);
+  }
+
+  async crearVariante(
+    idProducto: number,
+    dto: CrearVarianteDto,
+  ): Promise<VarianteAdminDto> {
+    if (dto.sku !== undefined && dto.sku !== '') {
+      throw new BadRequestException('sku debe enviarse vacío; el SKU lo genera el sistema.');
+    }
+    const codigoBarras = this.normalizarCodigoBarras(dto.codigoBarras) ?? null;
+    const peso =
+      dto.peso === undefined || dto.peso === null ? null : this.parsearPeso(dto.peso);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'variantes');
+
+        if (producto.id_atributo_principal === null) {
+          throw new ConflictException(
+            'El producto sin atributo principal solo admite la variante única creada automáticamente.',
+          );
+        }
+        if (dto.idValor === undefined) {
+          throw new BadRequestException(
+            'idValor es obligatorio para un producto con atributo principal.',
+          );
+        }
+
+        await this.assertValorPrincipalActivo(
+          tx,
+          producto.id_atributo_principal,
+          dto.idValor,
+        );
+
+        const repetida = await tx.productoVariante.findUnique({
+          where: {
+            idProducto_idValor: { idProducto, idValor: dto.idValor },
+          },
+          select: { idVariante: true },
+        });
+        if (repetida) {
+          throw new ConflictException('El producto ya tiene una variante con ese valor.');
+        }
+
+        const idListaPrincipal = this.requerirListaPrincipal(producto.id_lista_principal);
+        const idListaPrecio = dto.idListaPrecio ?? idListaPrincipal;
+        await this.assertListaActivaDelProducto(tx, idProducto, idListaPrecio);
+
+        const idMarca = dto.idMarca ?? null;
+        if (idMarca !== null) await this.assertMarcaActiva(tx, idMarca);
+        if (codigoBarras !== null) {
+          await this.assertCodigoBarrasDisponible(tx, codigoBarras);
+        }
+
+        const creada = await tx.productoVariante.create({
+          data: {
+            idProducto,
+            idValor: dto.idValor,
+            idListaPrecio,
+            idMarca,
+            sku: '',
+            codigoBarras,
+            peso,
+            estado: EstadoGenerico.Activo,
+          },
+          select: VARIANTE_SELECT,
+        });
+        return toVarianteAdminDto(creada);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error, 'Ya existe una variante con ese código de barras.');
+    }
+  }
+
+  async actualizarVariante(
+    idProducto: number,
+    idVariante: number,
+    dto: ActualizarVarianteDto,
+  ): Promise<VarianteAdminDto> {
+    if (Object.keys(dto).length === 0) {
+      throw new BadRequestException('Debe indicar al menos un campo para actualizar.');
+    }
+    if (dto.idValor !== undefined) {
+      throw new BadRequestException(
+        'idValor no se puede editar; crea otra variante para ese valor.',
+      );
+    }
+    if (dto.sku !== undefined) {
+      throw new BadRequestException('El SKU no se puede editar; lo genera el sistema.');
+    }
+
+    const codigoBarras = this.normalizarCodigoBarras(dto.codigoBarras);
+    const peso =
+      dto.peso === undefined
+        ? undefined
+        : dto.peso === null
+          ? null
+          : this.parsearPeso(dto.peso);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'variantes');
+
+        const actual = await tx.productoVariante.findFirst({
+          where: { idVariante, idProducto },
+          select: { idVariante: true },
+        });
+        if (!actual) throw new NotFoundException('Variante no encontrada.');
+
+        if (dto.idListaPrecio !== undefined) {
+          await this.assertListaActivaDelProducto(tx, idProducto, dto.idListaPrecio);
+        }
+        if (dto.idMarca !== undefined && dto.idMarca !== null) {
+          await this.assertMarcaActiva(tx, dto.idMarca);
+        }
+        if (codigoBarras !== undefined && codigoBarras !== null) {
+          await this.assertCodigoBarrasDisponible(tx, codigoBarras, idVariante);
+        }
+
+        const actualizada = await tx.productoVariante.update({
+          where: { idVariante },
+          data: {
+            ...(dto.idListaPrecio !== undefined ? { idListaPrecio: dto.idListaPrecio } : {}),
+            ...(dto.idMarca !== undefined ? { idMarca: dto.idMarca } : {}),
+            ...(codigoBarras !== undefined ? { codigoBarras } : {}),
+            ...(peso !== undefined ? { peso } : {}),
+          },
+          select: VARIANTE_SELECT,
+        });
+        return toVarianteAdminDto(actualizada);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error, 'Ya existe una variante con ese código de barras.');
+    }
+  }
+
+  async cambiarEstadoVariante(
+    idProducto: number,
+    idVariante: number,
+    dto: CambiarEstadoVarianteDto,
+  ): Promise<VarianteAdminDto> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const producto = await this.bloquearProducto(tx, idProducto);
+        if (!producto) throw new NotFoundException('Producto no encontrado.');
+        this.assertProductoEditable(producto.estado, 'variantes');
+
+        const actual = await tx.productoVariante.findFirst({
+          where: { idVariante, idProducto },
+          select: {
+            idVariante: true,
+            idValor: true,
+            idListaPrecio: true,
+            idMarca: true,
+          },
+        });
+        if (!actual) throw new NotFoundException('Variante no encontrada.');
+
+        if (dto.estado === EstadoGenerico.Activo) {
+          await this.assertVarianteActivable(tx, producto, actual);
+        }
+
+        const actualizada = await tx.productoVariante.update({
+          where: { idVariante },
+          data: { estado: dto.estado },
+          select: VARIANTE_SELECT,
+        });
+        return toVarianteAdminDto(actualizada);
+      });
+    } catch (error) {
+      throw mapCatalogoError(error);
+    }
+  }
+
   private async obtenerPresentacion(
     tx: Prisma.TransactionClient,
     idProducto: number,
@@ -1202,6 +1431,130 @@ export class ProductosService {
       throw new BadRequestException('precioUnitario debe ser mayor que cero.');
     }
     return precio;
+  }
+
+  private parsearPeso(valor: string): Prisma.Decimal {
+    const texto = valor.trim();
+    if (!DECIMAL_POSITIVO_10_2.test(texto)) {
+      throw new BadRequestException(
+        'peso debe ser un decimal positivo con hasta 8 enteros y 2 decimales.',
+      );
+    }
+    const peso = new Prisma.Decimal(texto);
+    if (peso.lte(0)) {
+      throw new BadRequestException('peso debe ser mayor que cero.');
+    }
+    return peso;
+  }
+
+  private normalizarCodigoBarras(
+    valor: string | null | undefined,
+  ): string | null | undefined {
+    if (valor === undefined) return undefined;
+    if (valor === null) return null;
+    const texto = valor.trim();
+    return texto ? texto : null;
+  }
+
+  private async assertValorPrincipalActivo(
+    tx: Prisma.TransactionClient,
+    idAtributoPrincipal: number,
+    idValor: number,
+  ): Promise<void> {
+    const valor = await tx.valorAtributo.findUnique({
+      where: { idValor },
+      select: { idAtributo: true, estado: true },
+    });
+    if (!valor) throw new NotFoundException('Valor de atributo no encontrado.');
+    if (valor.idAtributo !== idAtributoPrincipal) {
+      throw new ConflictException(
+        'El valor de la variante no pertenece al atributo principal del producto.',
+      );
+    }
+    if (valor.estado !== EstadoGenerico.Activo) {
+      throw new ConflictException('El valor de la variante está inactivo.');
+    }
+  }
+
+  private async assertListaActivaDelProducto(
+    tx: Prisma.TransactionClient,
+    idProducto: number,
+    idListaPrecio: number,
+  ): Promise<void> {
+    const lista = await tx.listaPrecio.findFirst({
+      where: { idListaPrecio, idProducto },
+      select: { estado: true },
+    });
+    if (!lista) throw new NotFoundException('Lista de precio no encontrada.');
+    if (lista.estado !== EstadoGenerico.Activo) {
+      throw new ConflictException('La lista de precio está inactiva.');
+    }
+  }
+
+  private async assertMarcaActiva(
+    tx: Prisma.TransactionClient,
+    idMarca: number,
+  ): Promise<void> {
+    const marca = await tx.marca.findUnique({
+      where: { idMarca },
+      select: { estado: true },
+    });
+    if (!marca) throw new NotFoundException('Marca no encontrada.');
+    if (marca.estado !== EstadoGenerico.Activo) {
+      throw new ConflictException('La marca está inactiva.');
+    }
+  }
+
+  private async assertCodigoBarrasDisponible(
+    tx: Prisma.TransactionClient,
+    codigoBarras: string,
+    excluirIdVariante?: number,
+  ): Promise<void> {
+    const existente = await tx.productoVariante.findFirst({
+      where: {
+        codigoBarras,
+        ...(excluirIdVariante !== undefined
+          ? { idVariante: { not: excluirIdVariante } }
+          : {}),
+      },
+      select: { idVariante: true },
+    });
+    if (existente) {
+      throw new ConflictException('Ya existe una variante con ese código de barras.');
+    }
+  }
+
+  private async assertVarianteActivable(
+    tx: Prisma.TransactionClient,
+    producto: ProductoBloqueado,
+    variante: {
+      idValor: number | null;
+      idListaPrecio: number;
+      idMarca: number | null;
+    },
+  ): Promise<void> {
+    await this.assertListaActivaDelProducto(
+      tx,
+      producto.id_producto,
+      variante.idListaPrecio,
+    );
+
+    if (producto.id_atributo_principal !== null) {
+      if (variante.idValor === null) {
+        throw new ConflictException(
+          'Producto con atributo principal: la variante requiere id_valor.',
+        );
+      }
+      await this.assertValorPrincipalActivo(
+        tx,
+        producto.id_atributo_principal,
+        variante.idValor,
+      );
+    }
+
+    if (variante.idMarca !== null) {
+      await this.assertMarcaActiva(tx, variante.idMarca);
+    }
   }
 
   /**

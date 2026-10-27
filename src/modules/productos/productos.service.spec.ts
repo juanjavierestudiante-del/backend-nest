@@ -31,6 +31,18 @@ function makePrisma() {
       findFirst: jest.fn(),
       update: jest.fn(),
     },
+    productoVariante: {
+      create: jest.fn(),
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+    },
+    valorAtributo: {
+      findUnique: jest.fn(),
+    },
+    marca: {
+      findUnique: jest.fn(),
+    },
     atributo: {
       findUnique: jest.fn(),
     },
@@ -46,6 +58,9 @@ function makePrisma() {
       update: jest.fn(),
     },
     productoAtributo: {
+      findMany: jest.fn(),
+    },
+    productoVariante: {
       findMany: jest.fn(),
     },
     presentacion: {
@@ -1203,6 +1218,338 @@ describe('ProductosService', () => {
       await expect(
         service.actualizarPrecioPresentacion(10, 60, 999, { precioUnitario: '1.0000' }),
       ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('variants', () => {
+    function filaVariante(overrides: Record<string, unknown> = {}) {
+      return {
+        idVariante: 3,
+        idProducto: 10,
+        idValor: 7,
+        idListaPrecio: 50,
+        idMarca: null,
+        sku: 'P00010-001',
+        codigoBarras: null,
+        peso: null,
+        estado: EstadoGenerico.Activo,
+        valor: { valor: 'Rojo' },
+        listaPrecio: { nombre: 'Principal' },
+        marca: null,
+        ...overrides,
+      };
+    }
+
+    function bloquear(
+      prisma: ReturnType<typeof makePrisma>,
+      estado: EstadoProducto = EstadoProducto.Borrador,
+      idAtributoPrincipal: number | null = 5,
+    ) {
+      prisma.tx.$queryRaw.mockResolvedValue([
+        {
+          id_producto: 10,
+          id_atributo_principal: idAtributoPrincipal,
+          id_lista_principal: 50,
+          estado,
+        },
+      ]);
+    }
+
+    it('creates a variant with the principal list, empty SKU and no brand', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoVariante.findUnique.mockResolvedValue(null);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.productoVariante.create.mockResolvedValue(filaVariante());
+
+      const service = makeService(prisma);
+      const resultado = await service.crearVariante(10, { idValor: 7 });
+
+      expect(prisma.tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.tx.productoVariante.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            idProducto: 10,
+            idValor: 7,
+            idListaPrecio: 50,
+            idMarca: null,
+            sku: '',
+            estado: EstadoGenerico.Activo,
+          }),
+        }),
+      );
+      expect(resultado.sku).toBe('P00010-001');
+      expect(resultado.listaPrecioNombre).toBe('Principal');
+    });
+
+    it('requires idValor when the product has a principal attribute', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+
+      const service = makeService(prisma);
+      await expect(service.crearVariante(10, {})).rejects.toThrow(
+        'idValor es obligatorio para un producto con atributo principal.',
+      );
+      expect(prisma.tx.productoVariante.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects creating a second variant for a product without principal attribute', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma, EstadoProducto.Borrador, null);
+
+      const service = makeService(prisma);
+      await expect(service.crearVariante(10, {})).rejects.toThrow(
+        'El producto sin atributo principal solo admite la variante única creada automáticamente.',
+      );
+      expect(prisma.tx.productoVariante.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a value from another attribute, an inactive value and a repeated value', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 99,
+        estado: EstadoGenerico.Activo,
+      });
+      await expect(service.crearVariante(10, { idValor: 7 })).rejects.toThrow(
+        'El valor de la variante no pertenece al atributo principal del producto.',
+      );
+
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Inactivo,
+      });
+      await expect(service.crearVariante(10, { idValor: 7 })).rejects.toThrow(
+        'El valor de la variante está inactivo.',
+      );
+
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoVariante.findUnique.mockResolvedValue({ idVariante: 2 });
+      await expect(service.crearVariante(10, { idValor: 7 })).rejects.toThrow(
+        'El producto ya tiene una variante con ese valor.',
+      );
+      expect(prisma.tx.productoVariante.create).not.toHaveBeenCalled();
+    });
+
+    it('validates the explicit list: active and from the same product', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoVariante.findUnique.mockResolvedValue(null);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({
+        estado: EstadoGenerico.Inactivo,
+      });
+      await expect(
+        service.crearVariante(10, { idValor: 7, idListaPrecio: 60 }),
+      ).rejects.toThrow('La lista de precio está inactiva.');
+
+      bloquear(prisma);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue(null);
+      await expect(
+        service.crearVariante(10, { idValor: 7, idListaPrecio: 999 }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('validates the optional brand: exists and is active', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoVariante.findUnique.mockResolvedValue(null);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.marca.findUnique.mockResolvedValue(null);
+      await expect(
+        service.crearVariante(10, { idValor: 7, idMarca: 999 }),
+      ).rejects.toThrow('Marca no encontrada.');
+
+      bloquear(prisma);
+      prisma.tx.marca.findUnique.mockResolvedValue({ estado: EstadoGenerico.Inactivo });
+      await expect(
+        service.crearVariante(10, { idValor: 7, idMarca: 9 }),
+      ).rejects.toThrow('La marca está inactiva.');
+    });
+
+    it('rejects a duplicate barcode', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.productoVariante.findUnique.mockResolvedValue(null);
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.productoVariante.findFirst.mockResolvedValue({ idVariante: 2 });
+
+      const service = makeService(prisma);
+      await expect(
+        service.crearVariante(10, { idValor: 7, codigoBarras: '123456' }),
+      ).rejects.toThrow('Ya existe una variante con ese código de barras.');
+      expect(prisma.tx.productoVariante.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-empty SKU before touching the database', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(
+        service.crearVariante(10, { idValor: 7, sku: 'P00010-001' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects editing idValor or SKU', async () => {
+      const prisma = makePrisma();
+      const service = makeService(prisma);
+
+      await expect(service.actualizarVariante(10, 3, { idValor: 8 })).rejects.toThrow(
+        'idValor no se puede editar; crea otra variante para ese valor.',
+      );
+      await expect(service.actualizarVariante(10, 3, { sku: '' })).rejects.toThrow(
+        'El SKU no se puede editar; lo genera el sistema.',
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('updates the list, brand, barcode and weight excluding itself from the barcode check', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.productoVariante.findFirst.mockResolvedValue({ idVariante: 3 });
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.marca.findUnique.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.productoVariante.findFirst
+        .mockResolvedValueOnce({ idVariante: 3 })
+        .mockResolvedValueOnce(null);
+      prisma.tx.productoVariante.update.mockResolvedValue(
+        filaVariante({
+          idListaPrecio: 60,
+          idMarca: 9,
+          codigoBarras: '123456',
+          peso: new Prisma.Decimal('1.25'),
+          listaPrecio: { nombre: 'Mayorista' },
+          marca: { nombre: 'Marca X' },
+        }),
+      );
+
+      const service = makeService(prisma);
+      const resultado = await service.actualizarVariante(10, 3, {
+        idListaPrecio: 60,
+        idMarca: 9,
+        codigoBarras: '123456',
+        peso: '1.25',
+      });
+
+      expect(prisma.tx.productoVariante.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { codigoBarras: '123456', idVariante: { not: 3 } },
+        }),
+      );
+      expect(prisma.tx.productoVariante.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            idListaPrecio: 60,
+            idMarca: 9,
+            codigoBarras: '123456',
+            peso: expect.any(Prisma.Decimal),
+          },
+        }),
+      );
+      expect(resultado.peso).toBe('1.25');
+      expect(resultado.marcaNombre).toBe('Marca X');
+    });
+
+    it('returns 404 when the variant does not belong to the product', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.productoVariante.findFirst.mockResolvedValue(null);
+
+      const service = makeService(prisma);
+      await expect(service.actualizarVariante(10, 999, { peso: '1.25' })).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(prisma.tx.productoVariante.update).not.toHaveBeenCalled();
+    });
+
+    it('activates a variant only with an active list, value and brand', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.productoVariante.findFirst.mockResolvedValue({
+        idVariante: 3,
+        idValor: 7,
+        idListaPrecio: 50,
+        idMarca: 9,
+      });
+      prisma.tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.valorAtributo.findUnique.mockResolvedValue({
+        idAtributo: 5,
+        estado: EstadoGenerico.Activo,
+      });
+      prisma.tx.marca.findUnique.mockResolvedValue({ estado: EstadoGenerico.Activo });
+      prisma.tx.productoVariante.update.mockResolvedValue(filaVariante());
+
+      const service = makeService(prisma);
+      const resultado = await service.cambiarEstadoVariante(10, 3, {
+        estado: EstadoGenerico.Activo,
+      });
+
+      expect(prisma.tx.listaPrecio.findFirst).toHaveBeenCalled();
+      expect(prisma.tx.valorAtributo.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { idValor: 7 } }),
+      );
+      expect(resultado.estado).toBe(EstadoGenerico.Activo);
+    });
+
+    it('rejects variant mutations on an inactive product', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma, EstadoProducto.Inactivo);
+
+      const service = makeService(prisma);
+      await expect(service.crearVariante(10, { idValor: 7 })).rejects.toThrow(
+        ConflictException,
+      );
+      await expect(
+        service.actualizarVariante(10, 3, { peso: '1.25' }),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.cambiarEstadoVariante(10, 3, { estado: EstadoGenerico.Inactivo }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.tx.productoVariante.update).not.toHaveBeenCalled();
+    });
+
+    it('lists variants and returns 404 for a missing product', async () => {
+      const prisma = makePrisma();
+      prisma.producto.findUnique.mockResolvedValueOnce(null);
+      const service = makeService(prisma);
+      await expect(service.listarVariantes(999)).rejects.toThrow(NotFoundException);
+
+      prisma.producto.findUnique.mockResolvedValueOnce({ idProducto: 10 });
+      prisma.productoVariante.findMany.mockResolvedValue([
+        filaVariante(),
+        filaVariante({ idVariante: 4, valor: { valor: 'Azul' }, sku: 'P00010-002' }),
+      ]);
+      const resultado = await service.listarVariantes(10);
+      expect(resultado).toHaveLength(2);
+      expect(resultado[0].valor).toBe('Rojo');
+      expect(resultado[1].sku).toBe('P00010-002');
     });
   });
 });
