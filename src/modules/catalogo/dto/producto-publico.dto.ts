@@ -1,0 +1,88 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { PaginacionMetaDto } from '../../../common/dto/paginacion.dto.js';
+
+export class ImagenProductoPublicaDto {
+  @ApiProperty() idImagen!: number;
+  @ApiProperty() url!: string;
+  @ApiProperty() principal!: boolean;
+  @ApiProperty() orden!: number;
+}
+
+export class CategoriaPublicaDto {
+  @ApiProperty() idCategoria!: number;
+  @ApiProperty() nombre!: string;
+  @ApiProperty() slug!: string;
+}
+
+export class PresentacionPublicaDto {
+  @ApiProperty() idPresentacion!: number;
+  @ApiProperty() nombre!: string;
+  @ApiProperty() unidadesReferencia!: number;
+  @ApiProperty() salto!: number;
+  @ApiProperty() minimo!: number;
+  @ApiProperty() principal!: boolean;
+  @ApiProperty() orden!: number;
+}
+
+export class PrecioListaPublicoDto {
+  @ApiProperty() idPresentacion!: number;
+  @ApiProperty({ description: 'true si la lista tiene un precio activo para la presentación.' })
+  disponible!: boolean;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  precioUnitario!: string | null;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'unidadesReferencia × precioUnitario; null si no está disponible.',
+  })
+  precioReferencia!: string | null;
+}
+
+export class ListaPrecioPublicaDto {
+  @ApiProperty() idListaPrecio!: number;
+  @ApiProperty() nombre!: string;
+  @ApiProperty() orden!: number;
+  @ApiProperty({ type: [PrecioListaPublicoDto] }) precios!: PrecioListaPublicoDto[];
+}
+
+export class VariantePublicaDto {
+  @ApiProperty() idVariante!: number;
+  @ApiPropertyOptional({ nullable: true }) idValor!: number | null;
+  @ApiPropertyOptional({ nullable: true }) valor!: string | null;
+  @ApiPropertyOptional({ nullable: true }) visualValue!: string | null;
+  @ApiProperty({ description: 'Unidades físicas disponibles.' }) stockActual!: number;
+}
+
+export class ProductoPublicoListadoDto {
+  @ApiProperty() idProducto!: number;
+  @ApiProperty() nombre!: string;
+  @ApiProperty() slug!: string;
+  @ApiPropertyOptional({ nullable: true }) descripcionCorta!: string | null;
+  @ApiProperty() destacado!: boolean;
+  @ApiPropertyOptional({ type: String, nullable: true }) rating!: string | null;
+  @ApiProperty({ type: CategoriaPublicaDto }) categoria!: CategoriaPublicaDto;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Menor precio unitario activo de la lista principal.',
+  })
+  precioUnitarioDesde!: string | null;
+  @ApiProperty({ type: [PresentacionPublicaDto] }) presentaciones!: PresentacionPublicaDto[];
+  @ApiProperty({ type: [ImagenProductoPublicaDto] }) imagenes!: ImagenProductoPublicaDto[];
+}
+
+export class ProductoPublicoDetalleDto extends ProductoPublicoListadoDto {
+  @ApiPropertyOptional({ nullable: true }) descripcion!: string | null;
+  @ApiProperty({ type: [VariantePublicaDto] }) variantes!: VariantePublicaDto[];
+  @ApiProperty({ type: [ListaPrecioPublicaDto] }) listasPrecio!: ListaPrecioPublicaDto[];
+}
+
+export class ProductosPublicosPaginadosDto {
+  @ApiProperty({ type: [ProductoPublicoListadoDto] })
+  data!: ProductoPublicoListadoDto[];
+  @ApiProperty({ type: PaginacionMetaDto }) meta!: PaginacionMetaDto;
+}
+
+export class ProductoPublicoRespuestaDto {
+  @ApiProperty({ type: ProductoPublicoDetalleDto }) data!: ProductoPublicoDetalleDto;
+}

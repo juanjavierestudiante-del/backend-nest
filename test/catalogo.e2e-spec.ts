@@ -1,0 +1,686 @@
+import { type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
+import { EstadoGenerico, EstadoProducto } from '@prisma/client';
+import request from 'supertest';
+import { configureApp } from '../src/app.setup.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+
+const TEST_URL = process.env.TEST_DATABASE_URL;
+const describeDb = TEST_URL ? describe : describe.skip;
+
+const noopThrottlerStorage = {
+  increment: () =>
+    Promise.resolve({ totalHits: 0, timeToExpire: 0, isBlocked: false, timeToBlockExpire: 0 }),
+};
+
+type Consulta = { query: string; params: string; duration: number };
+
+type Fixture = {
+  idProducto: number;
+  idListaPrincipal: number;
+  slug: string;
+  nombre: string;
+  presentaciones: number[];
+  variantes: number[];
+};
+
+type OpcionesProducto = {
+  slug: string;
+  nombre: string;
+  idCategoria: number;
+  idAtributoPrincipal?: number | null;
+  valores?: number[];
+  presentaciones?: {
+    nombre: string;
+    unidadesReferencia: number;
+    salto: number;
+    minimo: number;
+    precio: string;
+  }[];
+  destacado?: boolean;
+  imagenes?: {
+    publicId: string;
+    url: string;
+    principal?: boolean;
+    orden?: number;
+    estado?: EstadoGenerico;
+  }[];
+  listasSecundarias?: {
+    nombre: string;
+    orden?: number;
+    precios: { indicePresentacion: number; precio: string }[];
+  }[];
+  activar?: boolean;
+  stock?: number[];
+};
+
+const CAMPOS_PROHIBIDOS = [
+  'idUsuarioDesactivo',
+  'motivoDesactivacion',
+  'codigoBarras',
+  'peso',
+  'stockMinimo',
+  'stockMaximo',
+  'estado',
+  'passwordHash',
+  'tokenHash',
+];
+
+function recolectarClaves(valor: unknown, claves = new Set<string>()): Set<string> {
+  if (Array.isArray(valor)) {
+    for (const item of valor) recolectarClaves(item, claves);
+    return claves;
+  }
+  if (valor !== null && typeof valor === 'object') {
+    for (const [clave, hijo] of Object.entries(valor)) {
+      claves.add(clave);
+      recolectarClaves(hijo, claves);
+    }
+  }
+  return claves;
+}
+
+function slugsDe(body: { data: { slug: string }[] }): string[] {
+  return body.data.map((producto) => producto.slug).sort();
+}
+
+describeDb('Catálogo público HTTP (e2e)', () => {
+  let app: INestApplication;
+  let http: ReturnType<typeof request>;
+  let prisma: PrismaService;
+
+  const sufijo = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+  const JWT_SECRET = `e2e-catalogo-${sufijo}`;
+
+  let consultas: Consulta[] = [];
+
+  const catPadreSlug = `cat-padre-catalogo-${sufijo}`;
+  const catHojaASlug = `cat-hoja-a-${sufijo}`;
+  const catHojaBSlug = `cat-hoja-b-${sufijo}`;
+  const catInactivaSlug = `cat-inactiva-${sufijo}`;
+
+  let catPadreId = 0;
+  let catHojaAId = 0;
+  let catHojaBId = 0;
+  let catInactivaId = 0;
+
+  let attrColorId = 0;
+  let valorRojoId = 0;
+  let valorAzulId = 0;
+
+  let productoA: Fixture;
+  let productoB: Fixture;
+  let productoBorrador: Fixture;
+  let productoInactivo: Fixture;
+  let productoSinVariantes: Fixture;
+  let productoCatInactiva: Fixture;
+
+  const urlImagenPrincipal = `https://img.test/${sufijo}/principal.png`;
+  const urlImagenSecundaria = `https://img.test/${sufijo}/secundaria.png`;
+  const urlImagenInactiva = `https://img.test/${sufijo}/inactiva.png`;
+
+  function limpiarConsultas(): void {
+    consultas = [];
+  }
+
+  function reportarConsultas(etiqueta: string): number {
+    console.info(`[sql] ${etiqueta}: ${consultas.length} consulta(s)`);
+    for (const consulta of consultas) {
+      console.info(`[sql]   ${consulta.duration}ms ${consulta.query} params=${consulta.params}`);
+    }
+    return consultas.length;
+  }
+
+  async function crearProducto(opciones: OpcionesProducto): Promise<Fixture> {
+    return prisma.$transaction(async (tx) => {
+      const creado = await tx.producto.create({
+        data: {
+          idCategoria: opciones.idCategoria,
+          idAtributoPrincipal: opciones.idAtributoPrincipal ?? null,
+          nombre: opciones.nombre,
+          slug: opciones.slug,
+          descripcionCorta: `Descripción corta de ${opciones.nombre}`,
+          descripcion: `Descripción larga de ${opciones.nombre}`,
+          destacado: opciones.destacado ?? false,
+          estado: EstadoProducto.Borrador,
+        },
+        select: { idProducto: true },
+      });
+
+      // id_lista_principal is assigned by an AFTER INSERT trigger.
+      const fila = await tx.producto.findUniqueOrThrow({
+        where: { idProducto: creado.idProducto },
+        select: { idListaPrincipal: true },
+      });
+      const idListaPrincipal = fila.idListaPrincipal;
+      if (idListaPrincipal === null) {
+        throw new Error('El producto de prueba no tiene lista principal.');
+      }
+
+      const presentaciones: number[] = [];
+      for (const [indice, presentacion] of (opciones.presentaciones ?? []).entries()) {
+        const creada = await tx.presentacion.create({
+          data: {
+            idProducto: creado.idProducto,
+            nombre: presentacion.nombre,
+            unidadesReferencia: presentacion.unidadesReferencia,
+            salto: presentacion.salto,
+            minimo: presentacion.minimo,
+            principal: indice === 0,
+            orden: indice + 1,
+          },
+          select: { idPresentacion: true },
+        });
+        await tx.precioPresentacion.create({
+          data: {
+            idListaPrecio: idListaPrincipal,
+            idPresentacion: creada.idPresentacion,
+            precioUnitario: presentacion.precio,
+          },
+        });
+        presentaciones.push(creada.idPresentacion);
+      }
+
+      const variantes: number[] = [];
+      for (const idValor of opciones.valores ?? []) {
+        const variante = await tx.productoVariante.create({
+          data: {
+            idProducto: creado.idProducto,
+            idListaPrecio: idListaPrincipal,
+            idValor,
+            sku: '',
+          },
+          select: { idVariante: true },
+        });
+        variantes.push(variante.idVariante);
+      }
+
+      for (const lista of opciones.listasSecundarias ?? []) {
+        const creada = await tx.listaPrecio.create({
+          data: {
+            idProducto: creado.idProducto,
+            nombre: lista.nombre,
+            orden: lista.orden ?? 1,
+          },
+          select: { idListaPrecio: true },
+        });
+        for (const precio of lista.precios) {
+          await tx.precioPresentacion.create({
+            data: {
+              idListaPrecio: creada.idListaPrecio,
+              idPresentacion: presentaciones[precio.indicePresentacion],
+              precioUnitario: precio.precio,
+            },
+          });
+        }
+      }
+
+      for (const imagen of opciones.imagenes ?? []) {
+        await tx.imagenProducto.create({
+          data: {
+            idProducto: creado.idProducto,
+            publicId: imagen.publicId,
+            url: imagen.url,
+            principal: imagen.principal ?? false,
+            ordenImagen: imagen.orden ?? 1,
+            estado: imagen.estado ?? EstadoGenerico.Activo,
+          },
+        });
+      }
+
+      if (opciones.activar !== false) {
+        await tx.producto.update({
+          where: { idProducto: creado.idProducto },
+          data: { estado: EstadoProducto.Activo },
+        });
+      }
+
+      if (opciones.stock) {
+        for (const [indice, cantidad] of opciones.stock.entries()) {
+          await tx.inventario.update({
+            where: { idVariante: variantes[indice] },
+            data: { stockActual: cantidad },
+          });
+        }
+      }
+
+      return {
+        idProducto: creado.idProducto,
+        idListaPrincipal,
+        slug: opciones.slug,
+        nombre: opciones.nombre,
+        presentaciones,
+        variantes,
+      };
+    });
+  }
+
+  beforeAll(async () => {
+    process.env.DATABASE_URL = TEST_URL as string;
+    process.env.DIRECT_URL = TEST_URL as string;
+    process.env.NODE_ENV = 'test';
+    process.env.FRONTEND_URL = process.env.FRONTEND_URL ?? 'http://localhost:5173';
+    process.env.JWT_SECRET = JWT_SECRET;
+
+    const { AppModule } = await import('../src/app.module.js');
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue(noopThrottlerStorage)
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    http = request(app.getHttpServer());
+    prisma = app.get(PrismaService);
+
+    // Prisma emits one event per statement (raw queries included), which is
+    // exactly what the 1-3 query budget is measured on.
+    const registrar = prisma.$on as unknown as (
+      event: 'query',
+      callback: (evento: Consulta) => void,
+    ) => void;
+    registrar.call(prisma, 'query', (evento) => consultas.push(evento));
+
+    const padre = await prisma.categoria.create({
+      data: {
+        nombre: `Catálogo Padre ${sufijo}`,
+        slug: catPadreSlug,
+        estado: EstadoGenerico.Activo,
+      },
+      select: { idCategoria: true },
+    });
+    catPadreId = padre.idCategoria;
+
+    const hojaA = await prisma.categoria.create({
+      data: {
+        nombre: `Catálogo Hoja A ${sufijo}`,
+        slug: catHojaASlug,
+        idCategoriaPadre: catPadreId,
+        estado: EstadoGenerico.Activo,
+      },
+      select: { idCategoria: true },
+    });
+    catHojaAId = hojaA.idCategoria;
+
+    const hojaB = await prisma.categoria.create({
+      data: {
+        nombre: `Catálogo Hoja B ${sufijo}`,
+        slug: catHojaBSlug,
+        idCategoriaPadre: catPadreId,
+        estado: EstadoGenerico.Activo,
+      },
+      select: { idCategoria: true },
+    });
+    catHojaBId = hojaB.idCategoria;
+
+    const inactiva = await prisma.categoria.create({
+      data: {
+        nombre: `Catálogo Inactiva ${sufijo}`,
+        slug: catInactivaSlug,
+        estado: EstadoGenerico.Activo,
+      },
+      select: { idCategoria: true },
+    });
+    catInactivaId = inactiva.idCategoria;
+
+    const color = await prisma.atributo.create({
+      data: {
+        nombre: `Color Catálogo ${sufijo}`,
+        tipo: 'TEXTO',
+        tipoVisualizacion: 'color',
+        estado: EstadoGenerico.Activo,
+      },
+      select: { idAtributo: true },
+    });
+    attrColorId = color.idAtributo;
+
+    const rojo = await prisma.valorAtributo.create({
+      data: { idAtributo: attrColorId, valor: `Rojo ${sufijo}`, visualValue: '#FF0000' },
+      select: { idValor: true },
+    });
+    valorRojoId = rojo.idValor;
+
+    const azul = await prisma.valorAtributo.create({
+      data: { idAtributo: attrColorId, valor: `Azul ${sufijo}`, visualValue: '#0000FF' },
+      select: { idValor: true },
+    });
+    valorAzulId = azul.idValor;
+
+    productoA = await crearProducto({
+      slug: `catalogo-alfa-${sufijo}`,
+      nombre: `Catálogo Alfa ${sufijo}`,
+      idCategoria: catHojaAId,
+      idAtributoPrincipal: attrColorId,
+      valores: [valorRojoId, valorAzulId],
+      destacado: true,
+      presentaciones: [
+        { nombre: 'Docena', unidadesReferencia: 12, salto: 12, minimo: 12, precio: '10.0000' },
+        { nombre: 'Unidad', unidadesReferencia: 1, salto: 1, minimo: 1, precio: '1.5000' },
+      ],
+      imagenes: [
+        { publicId: `${sufijo}-sec`, url: urlImagenSecundaria, principal: false, orden: 1 },
+        { publicId: `${sufijo}-pri`, url: urlImagenPrincipal, principal: true, orden: 2 },
+        {
+          publicId: `${sufijo}-off`,
+          url: urlImagenInactiva,
+          principal: false,
+          orden: 3,
+          estado: EstadoGenerico.Inactivo,
+        },
+      ],
+      listasSecundarias: [
+        {
+          nombre: 'Mayorista',
+          orden: 1,
+          precios: [{ indicePresentacion: 0, precio: '8.0000' }],
+        },
+      ],
+      stock: [7, 3],
+    });
+
+    productoB = await crearProducto({
+      slug: `catalogo-beta-${sufijo}`,
+      nombre: `Catálogo Beta ${sufijo}`,
+      idCategoria: catHojaBId,
+      idAtributoPrincipal: attrColorId,
+      valores: [valorRojoId],
+      presentaciones: [
+        { nombre: 'Unidad', unidadesReferencia: 1, salto: 1, minimo: 1, precio: '2.0000' },
+      ],
+      stock: [1],
+    });
+
+    productoBorrador = await crearProducto({
+      slug: `catalogo-borrador-${sufijo}`,
+      nombre: `Catálogo Borrador ${sufijo}`,
+      idCategoria: catHojaAId,
+      idAtributoPrincipal: attrColorId,
+      activar: false,
+    });
+
+    productoInactivo = await crearProducto({
+      slug: `catalogo-inactivo-${sufijo}`,
+      nombre: `Catálogo Inactivo ${sufijo}`,
+      idCategoria: catHojaAId,
+      idAtributoPrincipal: attrColorId,
+      activar: false,
+    });
+    await prisma.producto.update({
+      where: { idProducto: productoInactivo.idProducto },
+      data: { estado: EstadoProducto.Inactivo },
+    });
+
+    productoSinVariantes = await crearProducto({
+      slug: `catalogo-sin-variantes-${sufijo}`,
+      nombre: `Catálogo Sin Variantes ${sufijo}`,
+      idCategoria: catHojaAId,
+      idAtributoPrincipal: attrColorId,
+      valores: [valorRojoId],
+      presentaciones: [
+        { nombre: 'Unidad', unidadesReferencia: 1, salto: 1, minimo: 1, precio: '4.0000' },
+      ],
+    });
+    await prisma.productoVariante.update({
+      where: { idVariante: productoSinVariantes.variantes[0] },
+      data: { estado: EstadoGenerico.Inactivo },
+    });
+
+    productoCatInactiva = await crearProducto({
+      slug: `catalogo-cat-inactiva-${sufijo}`,
+      nombre: `Catálogo Categoría Inactiva ${sufijo}`,
+      idCategoria: catInactivaId,
+      idAtributoPrincipal: attrColorId,
+      valores: [valorRojoId],
+      presentaciones: [
+        { nombre: 'Unidad', unidadesReferencia: 1, salto: 1, minimo: 1, precio: '5.0000' },
+      ],
+    });
+    await prisma.categoria.update({
+      where: { idCategoria: catInactivaId },
+      data: { estado: EstadoGenerico.Inactivo },
+    });
+
+    // The category cascade leaves the product Inactivo; the catalog must hide it.
+    const catInactiva = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: productoCatInactiva.idProducto },
+      select: { estado: true },
+    });
+    expect(catInactiva.estado).toBe(EstadoProducto.Inactivo);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('lista sin token, con precio desde, categoría, presentaciones e imágenes activas', async () => {
+    limpiarConsultas();
+    const res = await http
+      .get(`/productos?busqueda=${encodeURIComponent(sufijo)}&limit=50`)
+      .expect(200);
+    const totalConsultas = reportarConsultas('GET /productos');
+    expect(totalConsultas).toBeLessThanOrEqual(3);
+
+    expect(res.body.meta).toEqual({ page: 1, limit: 50, total: 2 });
+    expect(slugsDe(res.body)).toEqual([productoA.slug, productoB.slug].sort());
+
+    const itemA = res.body.data.find(
+      (producto: { slug: string }) => producto.slug === productoA.slug,
+    );
+    expect(itemA).toMatchObject({
+      idProducto: productoA.idProducto,
+      nombre: productoA.nombre,
+      slug: productoA.slug,
+      descripcionCorta: `Descripción corta de ${productoA.nombre}`,
+      destacado: true,
+      rating: null,
+      categoria: { idCategoria: catHojaAId, slug: catHojaASlug },
+      precioUnitarioDesde: '1.5',
+    });
+    expect(itemA.presentaciones.map((p: { idPresentacion: number }) => p.idPresentacion)).toEqual(
+      productoA.presentaciones,
+    );
+    expect(itemA.imagenes.map((imagen: { url: string }) => imagen.url)).toEqual([
+      urlImagenPrincipal,
+      urlImagenSecundaria,
+    ]);
+
+    const claves = recolectarClaves(res.body);
+    for (const campo of CAMPOS_PROHIBIDOS) {
+      expect(claves.has(campo)).toBe(false);
+    }
+  });
+
+  it('filtra por slug de categoría incluyendo descendientes y oculta inactivas', async () => {
+    const porPadre = await http
+      .get(`/productos?categoria=${catPadreSlug}&busqueda=${encodeURIComponent(sufijo)}`)
+      .expect(200);
+    expect(porPadre.body.meta.total).toBe(2);
+    expect(slugsDe(porPadre.body)).toEqual([productoA.slug, productoB.slug].sort());
+
+    const porHoja = await http
+      .get(`/productos?categoria=${catHojaASlug}&busqueda=${encodeURIComponent(sufijo)}`)
+      .expect(200);
+    expect(porHoja.body.meta.total).toBe(1);
+    expect(slugsDe(porHoja.body)).toEqual([productoA.slug]);
+
+    const inactiva = await http
+      .get(`/productos?categoria=${catInactivaSlug}&busqueda=${encodeURIComponent(sufijo)}`)
+      .expect(200);
+    expect(inactiva.body).toEqual({ data: [], meta: { page: 1, limit: 20, total: 0 } });
+
+    const inexistente = await http.get(`/productos?categoria=no-existe-${sufijo}`).expect(200);
+    expect(inexistente.body.meta.total).toBe(0);
+  });
+
+  it('pagina con page/limit y valida el máximo de 50', async () => {
+    const pagina1 = await http
+      .get(`/productos?busqueda=${encodeURIComponent(sufijo)}&limit=1&page=1`)
+      .expect(200);
+    const pagina2 = await http
+      .get(`/productos?busqueda=${encodeURIComponent(sufijo)}&limit=1&page=2`)
+      .expect(200);
+    const pagina4 = await http
+      .get(`/productos?busqueda=${encodeURIComponent(sufijo)}&limit=1&page=4`)
+      .expect(200);
+
+    expect(pagina1.body.meta).toEqual({ page: 1, limit: 1, total: 2 });
+    expect(pagina2.body.meta).toEqual({ page: 2, limit: 1, total: 2 });
+    expect(pagina1.body.data).toHaveLength(1);
+    expect(pagina2.body.data).toHaveLength(1);
+    expect(pagina1.body.data[0].idProducto).not.toBe(pagina2.body.data[0].idProducto);
+    expect(pagina4.body).toEqual({ data: [], meta: { page: 4, limit: 1, total: 2 } });
+
+    await http.get('/productos?limit=50').expect(200);
+    await http.get('/productos?limit=51').expect(400);
+    await http.get('/productos?limit=1000').expect(400);
+    await http.get('/productos?limit=0').expect(400);
+    await http.get('/productos?page=0').expect(400);
+    await http.get('/productos?limit=abc').expect(400);
+    await http.get('/productos?desconocido=1').expect(400);
+  });
+
+  it('devuelve el detalle con stock, listas, precios y sin campos internos', async () => {
+    limpiarConsultas();
+    const res = await http.get(`/productos/${productoA.slug}`).expect(200);
+    const totalConsultas = reportarConsultas('GET /productos/:slug');
+    expect(totalConsultas).toBeLessThanOrEqual(3);
+
+    const detalle = res.body.data;
+    expect(detalle).toMatchObject({
+      idProducto: productoA.idProducto,
+      slug: productoA.slug,
+      descripcion: `Descripción larga de ${productoA.nombre}`,
+      precioUnitarioDesde: '1.5',
+    });
+    expect(detalle.presentaciones.map((p: { idPresentacion: number }) => p.idPresentacion)).toEqual(
+      productoA.presentaciones,
+    );
+    expect(detalle.imagenes.map((imagen: { url: string }) => imagen.url)).toEqual([
+      urlImagenPrincipal,
+      urlImagenSecundaria,
+    ]);
+
+    expect(detalle.variantes).toHaveLength(2);
+    expect(detalle.variantes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          idVariante: productoA.variantes[0],
+          valor: `Rojo ${sufijo}`,
+          visualValue: '#FF0000',
+          stockActual: 7,
+        }),
+        expect.objectContaining({
+          idVariante: productoA.variantes[1],
+          valor: `Azul ${sufijo}`,
+          visualValue: '#0000FF',
+          stockActual: 3,
+        }),
+      ]),
+    );
+
+    expect(detalle.listasPrecio.map((lista: { nombre: string }) => lista.nombre)).toEqual([
+      'Principal',
+      'Mayorista',
+    ]);
+
+    const principal = detalle.listasPrecio[0];
+    expect(principal.idListaPrecio).toBe(productoA.idListaPrincipal);
+    expect(principal.precios).toHaveLength(2);
+    for (const precio of principal.precios) {
+      expect(precio.disponible).toBe(true);
+      expect(typeof precio.precioUnitario).toBe('string');
+      expect(typeof precio.precioReferencia).toBe('string');
+      const presentacion = detalle.presentaciones.find(
+        (p: { idPresentacion: number }) => p.idPresentacion === precio.idPresentacion,
+      );
+      expect(Number(precio.precioReferencia)).toBeCloseTo(
+        presentacion.unidadesReferencia * Number(precio.precioUnitario),
+        4,
+      );
+    }
+
+    const claves = recolectarClaves(res.body);
+    for (const campo of CAMPOS_PROHIBIDOS) {
+      expect(claves.has(campo)).toBe(false);
+    }
+  });
+
+  it('oculta las variantes inactivas en el detalle', async () => {
+    await prisma.productoVariante.update({
+      where: { idVariante: productoA.variantes[1] },
+      data: { estado: EstadoGenerico.Inactivo },
+    });
+
+    const res = await http.get(`/productos/${productoA.slug}`).expect(200);
+    expect(res.body.data.variantes.map((v: { idVariante: number }) => v.idVariante)).toEqual([
+      productoA.variantes[0],
+    ]);
+  });
+
+  it('marca disponible=false cuando la lista no tiene precio para la presentación', async () => {
+    const res = await http.get(`/productos/${productoA.slug}`).expect(200);
+    const mayorista = res.body.data.listasPrecio.find(
+      (lista: { nombre: string }) => lista.nombre === 'Mayorista',
+    );
+
+    expect(mayorista.precios).toHaveLength(2);
+    expect(
+      mayorista.precios.find(
+        (precio: { idPresentacion: number }) =>
+          precio.idPresentacion === productoA.presentaciones[0],
+      ),
+    ).toMatchObject({ disponible: true, precioUnitario: '8', precioReferencia: '96' });
+    expect(
+      mayorista.precios.find(
+        (precio: { idPresentacion: number }) =>
+          precio.idPresentacion === productoA.presentaciones[1],
+      ),
+    ).toEqual({
+      idPresentacion: productoA.presentaciones[1],
+      disponible: false,
+      precioUnitario: null,
+      precioReferencia: null,
+    });
+  });
+
+  it('devuelve 404 para productos Borrador o Inactivo', async () => {
+    await http.get(`/productos/${productoBorrador.slug}`).expect(404);
+    await http.get(`/productos/${productoInactivo.slug}`).expect(404);
+
+    const borrador = await http
+      .get(`/productos?busqueda=${encodeURIComponent(productoBorrador.nombre)}`)
+      .expect(200);
+    expect(borrador.body.meta.total).toBe(0);
+
+    const inactivo = await http
+      .get(`/productos?busqueda=${encodeURIComponent(productoInactivo.nombre)}`)
+      .expect(200);
+    expect(inactivo.body.meta.total).toBe(0);
+  });
+
+  it('oculta los productos de una categoría inactiva', async () => {
+    await http.get(`/productos/${productoCatInactiva.slug}`).expect(404);
+
+    const listado = await http
+      .get(`/productos?busqueda=${encodeURIComponent(productoCatInactiva.nombre)}`)
+      .expect(200);
+    expect(listado.body.meta.total).toBe(0);
+  });
+
+  it('oculta un producto activo que se quedó sin variantes activas', async () => {
+    const fila = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: productoSinVariantes.idProducto },
+      select: { estado: true },
+    });
+    expect(fila.estado).toBe(EstadoProducto.Activo);
+
+    await http.get(`/productos/${productoSinVariantes.slug}`).expect(404);
+
+    const listado = await http
+      .get(`/productos?busqueda=${encodeURIComponent(productoSinVariantes.nombre)}`)
+      .expect(200);
+    expect(listado.body.meta.total).toBe(0);
+  });
+});
