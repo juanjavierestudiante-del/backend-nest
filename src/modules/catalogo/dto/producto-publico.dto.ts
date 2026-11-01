@@ -42,15 +42,38 @@ export class ListaPrecioPublicaDto {
   @ApiProperty() idListaPrecio!: number;
   @ApiProperty() nombre!: string;
   @ApiProperty() orden!: number;
+  @ApiProperty({ description: 'true si es la lista principal del producto.' })
+  esPrincipal!: boolean;
   @ApiProperty({ type: [PrecioListaPublicoDto] }) precios!: PrecioListaPublicoDto[];
+}
+
+export class ValorVariantePublicoDto {
+  @ApiProperty() idValor!: number;
+  @ApiProperty() valor!: string;
+  @ApiPropertyOptional({ type: String, nullable: true }) visualValue!: string | null;
+}
+
+export class ImagenVariantePublicaDto {
+  @ApiProperty() idImagen!: number;
+  @ApiProperty() url!: string;
+  @ApiProperty() principal!: boolean;
+  @ApiProperty() orden!: number;
 }
 
 export class VariantePublicaDto {
   @ApiProperty() idVariante!: number;
-  @ApiPropertyOptional({ nullable: true }) idValor!: number | null;
-  @ApiPropertyOptional({ nullable: true }) valor!: string | null;
-  @ApiPropertyOptional({ nullable: true }) visualValue!: string | null;
+  @ApiProperty() sku!: string;
+  @ApiProperty({ description: 'Lista de precios a la que pertenece la variante.' })
+  idListaPrecio!: number;
+  @ApiPropertyOptional({
+    type: ValorVariantePublicoDto,
+    nullable: true,
+    description: 'null en la variante única de un producto sin atributo principal.',
+  })
+  valor!: ValorVariantePublicoDto | null;
   @ApiProperty({ description: 'Unidades físicas disponibles.' }) stockActual!: number;
+  @ApiProperty({ type: [ImagenVariantePublicaDto] })
+  imagenes!: ImagenVariantePublicaDto[];
 }
 
 export class ProductoPublicoListadoDto {

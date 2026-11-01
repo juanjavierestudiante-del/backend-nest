@@ -134,6 +134,8 @@ describe('CatalogoService.obtenerPorSlug', () => {
   const filasVariantes = [
     {
       id_variante: 41,
+      sku: 'P00010-001',
+      id_lista_precio: 30,
       id_valor: 5,
       valor: 'Rojo',
       visual_value: '#FF0000',
@@ -141,10 +143,36 @@ describe('CatalogoService.obtenerPorSlug', () => {
     },
     {
       id_variante: 42,
+      sku: 'P00010-002',
+      id_lista_precio: 30,
       id_valor: null,
       valor: null,
       visual_value: null,
       stock_actual: null,
+    },
+  ];
+
+  const filasImagenesVariantes = [
+    {
+      id_variante: 41,
+      id_imagen: 90,
+      url: 'https://img/v41-principal.png',
+      principal: true,
+      orden_imagen: 1,
+    },
+    {
+      id_variante: 41,
+      id_imagen: 91,
+      url: 'https://img/v41-secundaria.png',
+      principal: false,
+      orden_imagen: 2,
+    },
+    {
+      id_variante: 42,
+      id_imagen: 92,
+      url: 'https://img/v42-principal.png',
+      principal: true,
+      orden_imagen: 1,
     },
   ];
 
@@ -208,12 +236,13 @@ describe('CatalogoService.obtenerPorSlug', () => {
     prisma.$queryRaw
       .mockResolvedValueOnce([filaDetalle])
       .mockResolvedValueOnce(filasVariantes)
-      .mockResolvedValueOnce(filasListas);
+      .mockResolvedValueOnce(filasListas)
+      .mockResolvedValueOnce(filasImagenesVariantes);
     const service = makeService(prisma);
 
     const producto = await service.obtenerPorSlug('globos-metalizados');
 
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(4);
     expect(producto).toMatchObject({
       idProducto: 10,
       descripcion: 'Descripción larga',
@@ -222,12 +251,44 @@ describe('CatalogoService.obtenerPorSlug', () => {
     });
     expect(producto.presentaciones.map((p) => p.idPresentacion)).toEqual([21, 22]);
     expect(producto.variantes).toEqual([
-      { idVariante: 41, idValor: 5, valor: 'Rojo', visualValue: '#FF0000', stockActual: 7 },
-      { idVariante: 42, idValor: null, valor: null, visualValue: null, stockActual: 0 },
+      {
+        idVariante: 41,
+        sku: 'P00010-001',
+        idListaPrecio: 30,
+        valor: { idValor: 5, valor: 'Rojo', visualValue: '#FF0000' },
+        stockActual: 7,
+        imagenes: [
+          { idImagen: 90, url: 'https://img/v41-principal.png', principal: true, orden: 1 },
+          { idImagen: 91, url: 'https://img/v41-secundaria.png', principal: false, orden: 2 },
+        ],
+      },
+      {
+        idVariante: 42,
+        sku: 'P00010-002',
+        idListaPrecio: 30,
+        valor: null,
+        stockActual: 0,
+        imagenes: [
+          { idImagen: 92, url: 'https://img/v42-principal.png', principal: true, orden: 1 },
+        ],
+      },
+    ]);
+    expect(Object.keys(producto.variantes[0])).toEqual([
+      'idVariante',
+      'sku',
+      'idListaPrecio',
+      'valor',
+      'stockActual',
+      'imagenes',
     ]);
 
     const principal = producto.listasPrecio[0];
-    expect(principal).toMatchObject({ idListaPrecio: 30, nombre: 'Principal', orden: 0 });
+    expect(principal).toMatchObject({
+      idListaPrecio: 30,
+      nombre: 'Principal',
+      orden: 0,
+      esPrincipal: true,
+    });
     expect(principal.precios).toEqual([
       {
         idPresentacion: 21,
@@ -244,6 +305,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
     ]);
 
     const mayorista = producto.listasPrecio[1];
+    expect(mayorista.esPrincipal).toBe(false);
     expect(mayorista.precios[0]).toEqual({
       idPresentacion: 21,
       disponible: true,
@@ -256,6 +318,54 @@ describe('CatalogoService.obtenerPorSlug', () => {
       precioUnitario: null,
       precioReferencia: null,
     });
+  });
+
+  it('keeps valor null and empty images for a product without principal attribute', async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([filaDetalle])
+      .mockResolvedValueOnce([
+        {
+          id_variante: 50,
+          sku: 'P00011-001',
+          id_lista_precio: 30,
+          id_valor: null,
+          valor: null,
+          visual_value: null,
+          stock_actual: 0,
+        },
+      ])
+      .mockResolvedValueOnce([filasListas[0]])
+      .mockResolvedValueOnce([]);
+    const service = makeService(prisma);
+
+    const producto = await service.obtenerPorSlug('globos-metalizados');
+
+    expect(producto.variantes).toEqual([
+      {
+        idVariante: 50,
+        sku: 'P00011-001',
+        idListaPrecio: 30,
+        valor: null,
+        stockActual: 0,
+        imagenes: [],
+      },
+    ]);
+    expect(producto.listasPrecio[0].esPrincipal).toBe(true);
+  });
+
+  it('skips the variant-image query when there are no active variants', async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([filaDetalle])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([filasListas[0]]);
+    const service = makeService(prisma);
+
+    const producto = await service.obtenerPorSlug('globos-metalizados');
+
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(producto.variantes).toEqual([]);
   });
 
   it('throws 404 when no visible product matches the slug', async () => {

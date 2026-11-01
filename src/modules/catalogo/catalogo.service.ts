@@ -5,6 +5,7 @@ import { ListarProductosPublicosDto } from './dto/listar-productos-publicos.dto.
 import {
   CategoriaPublicaDto,
   ImagenProductoPublicaDto,
+  ImagenVariantePublicaDto,
   ListaPrecioPublicaDto,
   PresentacionPublicaDto,
   ProductoPublicoDetalleDto,
@@ -53,10 +54,20 @@ type FilaPresentacionPrecio = {
 
 type FilaVariante = {
   id_variante: number;
+  sku: string;
+  id_lista_precio: number;
   id_valor: number | null;
   valor: string | null;
   visual_value: string | null;
   stock_actual: number | null;
+};
+
+type FilaImagenVariante = {
+  id_variante: number;
+  id_imagen: number;
+  url: string;
+  principal: boolean;
+  orden_imagen: number;
 };
 
 type FilaListaPrecio = {
@@ -171,9 +182,9 @@ function presentacionesDesdeListas(filas: FilaListaPrecio[]): PresentacionPublic
  *
  * Query budget: 2 statements for a non-empty product page (page + prices), 3
  * when the page is empty (the window count has no row to read the total from,
- * so one fallback COUNT runs) and 3 for a product detail (product, variants,
- * lists × presentations × prices). Images travel as a JSON aggregate inside the
- * product query to stay inside that budget.
+ * so one fallback COUNT runs) and 4 for a product detail (product, variants,
+ * lists × presentations × prices, variant images). Product images travel as a
+ * JSON aggregate inside the product query; variant images use one `IN` query.
  */
 @Injectable()
 export class CatalogoService {
@@ -214,6 +225,29 @@ export class CatalogoService {
       this.prisma.$queryRaw<FilaListaPrecio[]>(this.sqlListasPrecios(fila.id_producto)),
     ]);
 
+    const idsVariantes = filasVariantes.map((variante) => variante.id_variante);
+    const filasImagenesVariantes =
+      idsVariantes.length > 0
+        ? await this.prisma.$queryRaw<FilaImagenVariante[]>(
+            this.sqlImagenesVariantes(idsVariantes),
+          )
+        : [];
+
+    const imagenesPorVariante = new Map<number, ImagenVariantePublicaDto[]>();
+    for (const filaImagen of filasImagenesVariantes) {
+      let imagenes = imagenesPorVariante.get(filaImagen.id_variante);
+      if (!imagenes) {
+        imagenes = [];
+        imagenesPorVariante.set(filaImagen.id_variante, imagenes);
+      }
+      imagenes.push({
+        idImagen: filaImagen.id_imagen,
+        url: filaImagen.url,
+        principal: filaImagen.principal,
+        orden: filaImagen.orden_imagen,
+      });
+    }
+
     const listas: ListaPrecioPublicaDto[] = [];
     const porLista = new Map<number, ListaPrecioPublicaDto>();
     let precioDesde: Prisma.Decimal | null = null;
@@ -225,6 +259,7 @@ export class CatalogoService {
           idListaPrecio: filaLista.id_lista_precio,
           nombre: filaLista.lista_nombre,
           orden: filaLista.lista_orden,
+          esPrincipal: filaLista.id_lista_precio === fila.id_lista_principal,
           precios: [],
         };
         porLista.set(filaLista.id_lista_precio, lista);
@@ -253,10 +288,18 @@ export class CatalogoService {
 
     const variantes: VariantePublicaDto[] = filasVariantes.map((variante) => ({
       idVariante: variante.id_variante,
-      idValor: variante.id_valor,
-      valor: variante.valor,
-      visualValue: variante.visual_value,
+      sku: variante.sku,
+      idListaPrecio: variante.id_lista_precio,
+      valor:
+        variante.id_valor !== null && variante.valor !== null
+          ? {
+              idValor: variante.id_valor,
+              valor: variante.valor,
+              visualValue: variante.visual_value,
+            }
+          : null,
       stockActual: variante.stock_actual ?? 0,
+      imagenes: imagenesPorVariante.get(variante.id_variante) ?? [],
     }));
 
     return {
@@ -447,6 +490,8 @@ export class CatalogoService {
   private sqlVariantes(idProducto: number): Prisma.Sql {
     return Prisma.sql`
       SELECT v.id_variante,
+             v.sku,
+             v.id_lista_precio,
              v.id_valor,
              va.valor,
              va.visual_value,
@@ -457,6 +502,25 @@ export class CatalogoService {
        WHERE v.id_producto IN (${idProducto})
          AND v.estado = 'Activo'
        ORDER BY va.valor ASC NULLS FIRST, v.id_variante ASC
+    `;
+  }
+
+  /**
+   * Detail Q4: active images of every active variant in one `IN` query, so the
+   * response never runs a query per variant.
+   */
+  private sqlImagenesVariantes(idsVariantes: number[]): Prisma.Sql {
+    return Prisma.sql`
+      SELECT iv.id_variante,
+             iv.id_imagen,
+             iv.url,
+             iv.principal,
+             iv.orden_imagen
+        FROM imagen_variante iv
+       WHERE iv.id_variante IN (${Prisma.join(idsVariantes)})
+         AND iv.estado = 'Activo'
+       ORDER BY iv.id_variante ASC, iv.principal DESC, iv.orden_imagen ASC,
+                iv.id_imagen ASC
     `;
   }
 

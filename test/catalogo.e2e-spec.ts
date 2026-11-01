@@ -46,6 +46,14 @@ type OpcionesProducto = {
     orden?: number;
     estado?: EstadoGenerico;
   }[];
+  imagenesVariante?: {
+    indiceVariante: number;
+    publicId: string;
+    url: string;
+    principal?: boolean;
+    orden?: number;
+    estado?: EstadoGenerico;
+  }[];
   listasSecundarias?: {
     nombre: string;
     orden?: number;
@@ -114,11 +122,16 @@ describeDb('Catálogo público HTTP (e2e)', () => {
   let productoBorrador: Fixture;
   let productoInactivo: Fixture;
   let productoSinVariantes: Fixture;
+  let productoSinAtributo: Fixture;
   let productoCatInactiva: Fixture;
 
   const urlImagenPrincipal = `https://img.test/${sufijo}/principal.png`;
   const urlImagenSecundaria = `https://img.test/${sufijo}/secundaria.png`;
   const urlImagenInactiva = `https://img.test/${sufijo}/inactiva.png`;
+  const urlImagenVariantePrincipal = `https://img.test/${sufijo}/variante-principal.png`;
+  const urlImagenVarianteSecundaria = `https://img.test/${sufijo}/variante-secundaria.png`;
+  const urlImagenVarianteAzul = `https://img.test/${sufijo}/variante-azul.png`;
+  const urlImagenVarianteInactiva = `https://img.test/${sufijo}/variante-inactiva.png`;
 
   function limpiarConsultas(): void {
     consultas = [];
@@ -194,6 +207,30 @@ describeDb('Catálogo público HTTP (e2e)', () => {
           select: { idVariante: true },
         });
         variantes.push(variante.idVariante);
+      }
+
+      // A product without principal attribute gets its single variant from the
+      // AFTER INSERT trigger; pick it up so fixtures can attach images to it.
+      if (variantes.length === 0) {
+        const automaticas = await tx.productoVariante.findMany({
+          where: { idProducto: creado.idProducto },
+          select: { idVariante: true },
+          orderBy: { idVariante: 'asc' },
+        });
+        variantes.push(...automaticas.map((variante) => variante.idVariante));
+      }
+
+      for (const imagen of opciones.imagenesVariante ?? []) {
+        await tx.imagenVariante.create({
+          data: {
+            idVariante: variantes[imagen.indiceVariante],
+            publicId: imagen.publicId,
+            url: imagen.url,
+            principal: imagen.principal ?? false,
+            ordenImagen: imagen.orden ?? 1,
+            estado: imagen.estado ?? EstadoGenerico.Activo,
+          },
+        });
       }
 
       for (const lista of opciones.listasSecundarias ?? []) {
@@ -370,6 +407,37 @@ describeDb('Catálogo público HTTP (e2e)', () => {
           estado: EstadoGenerico.Inactivo,
         },
       ],
+      imagenesVariante: [
+        {
+          indiceVariante: 0,
+          publicId: `${sufijo}-v0-pri`,
+          url: urlImagenVariantePrincipal,
+          principal: true,
+          orden: 2,
+        },
+        {
+          indiceVariante: 0,
+          publicId: `${sufijo}-v0-sec`,
+          url: urlImagenVarianteSecundaria,
+          principal: false,
+          orden: 1,
+        },
+        {
+          indiceVariante: 0,
+          publicId: `${sufijo}-v0-off`,
+          url: urlImagenVarianteInactiva,
+          principal: false,
+          orden: 3,
+          estado: EstadoGenerico.Inactivo,
+        },
+        {
+          indiceVariante: 1,
+          publicId: `${sufijo}-v1-pri`,
+          url: urlImagenVarianteAzul,
+          principal: true,
+          orden: 1,
+        },
+      ],
       listasSecundarias: [
         {
           nombre: 'Mayorista',
@@ -427,6 +495,16 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       data: { estado: EstadoGenerico.Inactivo },
     });
 
+    productoSinAtributo = await crearProducto({
+      slug: `catalogo-sin-atributo-${sufijo}`,
+      nombre: 'Catálogo Sin Atributo Principal',
+      idCategoria: catHojaBId,
+      idAtributoPrincipal: null,
+      presentaciones: [
+        { nombre: 'Unidad', unidadesReferencia: 1, salto: 1, minimo: 1, precio: '3.0000' },
+      ],
+    });
+
     productoCatInactiva = await crearProducto({
       slug: `catalogo-cat-inactiva-${sufijo}`,
       nombre: `Catálogo Categoría Inactiva ${sufijo}`,
@@ -460,7 +538,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       .get(`/productos?busqueda=${encodeURIComponent(sufijo)}&limit=50`)
       .expect(200);
     const totalConsultas = reportarConsultas('GET /productos');
-    expect(totalConsultas).toBeLessThanOrEqual(3);
+    expect(totalConsultas).toBe(2);
 
     expect(res.body.meta).toEqual({ page: 1, limit: 50, total: 2 });
     expect(slugsDe(res.body)).toEqual([productoA.slug, productoB.slug].sort());
@@ -545,7 +623,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
     limpiarConsultas();
     const res = await http.get(`/productos/${productoA.slug}`).expect(200);
     const totalConsultas = reportarConsultas('GET /productos/:slug');
-    expect(totalConsultas).toBeLessThanOrEqual(3);
+    expect(totalConsultas).toBe(4);
 
     const detalle = res.body.data;
     expect(detalle).toMatchObject({
@@ -562,23 +640,64 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       urlImagenSecundaria,
     ]);
 
-    expect(detalle.variantes).toHaveLength(2);
-    expect(detalle.variantes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          idVariante: productoA.variantes[0],
-          valor: `Rojo ${sufijo}`,
-          visualValue: '#FF0000',
-          stockActual: 7,
-        }),
-        expect.objectContaining({
-          idVariante: productoA.variantes[1],
-          valor: `Azul ${sufijo}`,
-          visualValue: '#0000FF',
-          stockActual: 3,
-        }),
-      ]),
+    type VarianteDetalle = {
+      idVariante: number;
+      sku: string;
+      idListaPrecio: number;
+      valor: { idValor: number; valor: string; visualValue: string | null } | null;
+      stockActual: number;
+      imagenes: { idImagen: number; url: string; principal: boolean; orden: number }[];
+    };
+    const variantesDetalle = detalle.variantes as VarianteDetalle[];
+    expect(variantesDetalle).toHaveLength(2);
+
+    const varianteRoja = variantesDetalle.find(
+      (variante) => variante.idVariante === productoA.variantes[0],
     );
+    const varianteAzul = variantesDetalle.find(
+      (variante) => variante.idVariante === productoA.variantes[1],
+    );
+
+    expect(varianteRoja).toMatchObject({
+      idVariante: productoA.variantes[0],
+      idListaPrecio: productoA.idListaPrincipal,
+      valor: { idValor: valorRojoId, valor: `Rojo ${sufijo}`, visualValue: '#FF0000' },
+      stockActual: 7,
+    });
+    expect(varianteRoja?.sku).toMatch(/^P\d{5}-\d{3}$/);
+    expect(varianteRoja?.imagenes.map((imagen) => imagen.url)).toEqual([
+      urlImagenVariantePrincipal,
+      urlImagenVarianteSecundaria,
+    ]);
+
+    expect(varianteAzul).toMatchObject({
+      idVariante: productoA.variantes[1],
+      idListaPrecio: productoA.idListaPrincipal,
+      valor: { idValor: valorAzulId, valor: `Azul ${sufijo}`, visualValue: '#0000FF' },
+      stockActual: 3,
+    });
+    expect(varianteAzul?.imagenes.map((imagen) => imagen.url)).toEqual([urlImagenVarianteAzul]);
+
+    const urlsVariantes = variantesDetalle.flatMap((variante) =>
+      variante.imagenes.map((imagen) => imagen.url),
+    );
+    expect(urlsVariantes).not.toContain(urlImagenVarianteInactiva);
+
+    for (const variante of variantesDetalle) {
+      expect(Object.keys(variante).sort()).toEqual(
+        ['idVariante', 'sku', 'idListaPrecio', 'valor', 'stockActual', 'imagenes'].sort(),
+      );
+
+      // Every variant points to an active list of the same product.
+      expect(detalle.listasPrecio.map((lista: { idListaPrecio: number }) => lista.idListaPrecio)).toContain(
+        variante.idListaPrecio,
+      );
+      const lista = await prisma.listaPrecio.findUniqueOrThrow({
+        where: { idListaPrecio: variante.idListaPrecio },
+        select: { idProducto: true, estado: true },
+      });
+      expect(lista).toEqual({ idProducto: productoA.idProducto, estado: EstadoGenerico.Activo });
+    }
 
     expect(detalle.listasPrecio.map((lista: { nombre: string }) => lista.nombre)).toEqual([
       'Principal',
@@ -587,6 +706,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
 
     const principal = detalle.listasPrecio[0];
     expect(principal.idListaPrecio).toBe(productoA.idListaPrincipal);
+    expect(principal.esPrincipal).toBe(true);
     expect(principal.precios).toHaveLength(2);
     for (const precio of principal.precios) {
       expect(precio.disponible).toBe(true);
@@ -605,6 +725,36 @@ describeDb('Catálogo público HTTP (e2e)', () => {
     for (const campo of CAMPOS_PROHIBIDOS) {
       expect(claves.has(campo)).toBe(false);
     }
+  });
+
+  it('devuelve valor null y sin imágenes para un producto sin atributo principal', async () => {
+    const res = await http.get(`/productos/${productoSinAtributo.slug}`).expect(200);
+    const detalle = res.body.data;
+
+    expect(detalle.variantes).toHaveLength(1);
+    const [variante] = detalle.variantes;
+    expect(variante).toMatchObject({
+      idVariante: productoSinAtributo.variantes[0],
+      idListaPrecio: productoSinAtributo.idListaPrincipal,
+      valor: null,
+      stockActual: 0,
+      imagenes: [],
+    });
+    expect(variante.sku).toMatch(/^P\d{5}-\d{3}$/);
+    expect(detalle.listasPrecio).toHaveLength(1);
+    expect(detalle.listasPrecio[0]).toMatchObject({
+      idListaPrecio: productoSinAtributo.idListaPrincipal,
+      esPrincipal: true,
+    });
+
+    const lista = await prisma.listaPrecio.findUniqueOrThrow({
+      where: { idListaPrecio: variante.idListaPrecio },
+      select: { idProducto: true, estado: true },
+    });
+    expect(lista).toEqual({
+      idProducto: productoSinAtributo.idProducto,
+      estado: EstadoGenerico.Activo,
+    });
   });
 
   it('oculta las variantes inactivas en el detalle', async () => {
@@ -626,6 +776,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
     );
 
     expect(mayorista.precios).toHaveLength(2);
+    expect(mayorista.esPrincipal).toBe(false);
     expect(
       mayorista.precios.find(
         (precio: { idPresentacion: number }) =>
