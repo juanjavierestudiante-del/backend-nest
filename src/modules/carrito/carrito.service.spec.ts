@@ -86,6 +86,7 @@ function setup() {
     inventario: { findUnique: jest.fn() },
     carritoDetalle: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       count: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),
@@ -393,6 +394,135 @@ describe('CarritoService', () => {
       const { service } = preparar({ lineas: 50 });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('actualizarCantidad', () => {
+    const dto = { cantidad: 4 };
+    const carritoVacio = {
+      idCarrito: 1,
+      fechaCreacion: FECHA,
+      items: [],
+      total: '0.00',
+      lineas: 0,
+      unidades: 0,
+    };
+
+    function preparar(
+      overrides: {
+        linea?: unknown;
+        variante?: unknown;
+        presentacion?: unknown;
+        precio?: unknown;
+        stock?: number;
+      } = {},
+    ) {
+      const ctx = setup();
+      ctx.tx.carritoDetalle.findFirst.mockResolvedValue(
+        overrides.linea === undefined
+          ? { idDetalle: 10, idVariante: 20, idPresentacion: 30 }
+          : overrides.linea,
+      );
+      ctx.tx.productoVariante.findUnique.mockResolvedValue(
+        overrides.variante === undefined ? VARIANTE : overrides.variante,
+      );
+      ctx.tx.presentacion.findUnique.mockResolvedValue(
+        overrides.presentacion === undefined ? PRESENTACION : overrides.presentacion,
+      );
+      ctx.tx.precioPresentacion.findUnique.mockResolvedValue(
+        overrides.precio === undefined ? PRECIO : overrides.precio,
+      );
+      ctx.tx.inventario.findUnique.mockResolvedValue({ stockActual: overrides.stock ?? 100 });
+      jest.spyOn(ctx.service, 'obtener').mockResolvedValue(carritoVacio);
+      return ctx;
+    }
+
+    it('bloquea el carrito antes de leer la línea y guarda la cantidad absoluta', async () => {
+      const { service, tx } = preparar();
+
+      await service.actualizarCantidad(1, 10, dto);
+
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.carritoDetalle.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(tx.carritoDetalle.update).toHaveBeenCalledWith({
+        where: { idDetalle: 10 },
+        data: { cantidad: 4 },
+      });
+      expect(tx.carritoDetalle.create).not.toHaveBeenCalled();
+    });
+
+    it('no suma: reemplaza aunque la cantidad nueva sea menor', async () => {
+      const { service, tx } = preparar();
+
+      await service.actualizarCantidad(1, 10, { cantidad: 2 });
+
+      expect(tx.carritoDetalle.update).toHaveBeenCalledWith({
+        where: { idDetalle: 10 },
+        data: { cantidad: 2 },
+      });
+    });
+
+    it('devuelve el carrito completo tras actualizar', async () => {
+      const { service } = preparar();
+
+      await expect(service.actualizarCantidad(1, 10, dto)).resolves.toBe(carritoVacio);
+    });
+
+    it('rechaza con 404 una línea que no pertenece al carrito del usuario', async () => {
+      const { service, tx } = preparar({ linea: null });
+
+      await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(tx.carritoDetalle.update).not.toHaveBeenCalled();
+    });
+
+    it('rechaza con 400 una cantidad que rompe el salto', async () => {
+      const { service } = preparar({
+        presentacion: { ...PRESENTACION, salto: 2, minimo: 2 },
+      });
+
+      await expect(service.actualizarCantidad(1, 10, { cantidad: 3 })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('rechaza con 409 un producto inactivo', async () => {
+      const { service } = preparar({
+        presentacion: {
+          ...PRESENTACION,
+          producto: { ...PRESENTACION.producto, estado: EstadoProducto.Inactivo },
+        },
+      });
+
+      await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
+    it('rechaza con 409 una línea sin precio activo', async () => {
+      const { service } = preparar({ precio: null });
+
+      await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
+    it('rechaza con 409 stock insuficiente para la cantidad nueva', async () => {
+      const { service } = preparar({ stock: 3 });
+
+      await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
+    it('rechaza con 409 el tope de 10000 unidades', async () => {
+      const { service } = preparar({ stock: 20_000 });
+
+      await expect(
+        service.actualizarCantidad(1, 10, { cantidad: 10_001 }),
+      ).rejects.toBeInstanceOf(ConflictException);
     });
   });
 });

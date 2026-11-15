@@ -9,6 +9,7 @@ import { validarLineaCarrito } from '../../common/utils/carrito-linea.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from '../pedidos/dinero.util.js';
 import { MAX_CANTIDAD_LINEA, MAX_LINEAS_CARRITO } from './carrito.constants.js';
+import { ActualizarItemCarritoDto } from './dto/actualizar-item.dto.js';
 import { AgregarItemCarritoDto } from './dto/agregar-item.dto.js';
 import {
   CarritoCountDto,
@@ -60,6 +61,47 @@ interface FilaImagen {
 interface FilaConteo {
   lineas: number;
   unidades: number;
+}
+
+/** Variant plus its price list, as needed to validate a cart line. */
+interface VarianteCatalogo {
+  idVariante: number;
+  idProducto: number;
+  sku: string;
+  idListaPrecio: number;
+  estado: EstadoGenerico;
+  listaPrecio: {
+    idListaPrecio: number;
+    idProducto: number;
+    nombre: string;
+    estado: EstadoGenerico;
+  };
+}
+
+/** Presentation plus its product and category, as needed to validate a line. */
+interface PresentacionCatalogo {
+  idPresentacion: number;
+  idProducto: number;
+  nombre: string;
+  salto: number;
+  minimo: number;
+  estado: EstadoGenerico;
+  producto: {
+    idProducto: number;
+    nombre: string;
+    estado: EstadoProducto;
+    categoria: { idCategoria: number; estado: EstadoGenerico };
+  };
+}
+
+interface PrecioCatalogo {
+  precioUnitario: Prisma.Decimal;
+  estado: EstadoGenerico;
+}
+
+interface ParCatalogo {
+  variante: VarianteCatalogo;
+  presentacion: PresentacionCatalogo;
 }
 
 function cantidadValida(cantidad: number, salto: number, minimo: number): boolean {
@@ -126,65 +168,20 @@ export class CarritoService {
     await this.prisma.$transaction(async (tx) => {
       const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
 
-      const [variante, presentacion] = await Promise.all([
-        tx.productoVariante.findUnique({
-          where: { idVariante: dto.idVariante },
-          select: {
-            idVariante: true,
-            idProducto: true,
-            sku: true,
-            idListaPrecio: true,
-            estado: true,
-            listaPrecio: {
-              select: {
-                idListaPrecio: true,
-                idProducto: true,
-                nombre: true,
-                estado: true,
-              },
-            },
-          },
-        }),
-        tx.presentacion.findUnique({
-          where: { idPresentacion: dto.idPresentacion },
-          select: {
-            idPresentacion: true,
-            idProducto: true,
-            nombre: true,
-            salto: true,
-            minimo: true,
-            estado: true,
-            producto: {
-              select: {
-                idProducto: true,
-                nombre: true,
-                estado: true,
-                categoria: { select: { idCategoria: true, estado: true } },
-              },
-            },
-          },
-        }),
-      ]);
-
-      if (!variante) {
-        throw new NotFoundException('Variante no encontrada.');
-      }
-      if (!presentacion) {
-        throw new NotFoundException('Presentación no encontrada.');
-      }
+      const par = await this.cargarParCatalogo(tx, dto.idVariante, dto.idPresentacion);
 
       const [precio, inventario, existente, lineas] = await Promise.all([
         tx.precioPresentacion.findUnique({
           where: {
             idListaPrecio_idPresentacion: {
-              idListaPrecio: variante.idListaPrecio,
-              idPresentacion: presentacion.idPresentacion,
+              idListaPrecio: par.variante.idListaPrecio,
+              idPresentacion: par.presentacion.idPresentacion,
             },
           },
           select: { precioUnitario: true, estado: true },
         }),
         tx.inventario.findUnique({
-          where: { idVariante: variante.idVariante },
+          where: { idVariante: par.variante.idVariante },
           select: { stockActual: true },
         }),
         tx.carritoDetalle.findUnique({
@@ -203,43 +200,8 @@ export class CarritoService {
       const cantidadResultante = (existente?.cantidad ?? 0) + dto.cantidad;
 
       // Shared with crearPedido: same catalog states, price and quantity rules.
-      validarLineaCarrito({
-        cantidad: cantidadResultante,
-        presentacion: {
-          idPresentacion: presentacion.idPresentacion,
-          idProducto: presentacion.idProducto,
-          nombre: presentacion.nombre,
-          salto: presentacion.salto,
-          minimo: presentacion.minimo,
-          estado: presentacion.estado,
-        },
-        variante: {
-          idVariante: variante.idVariante,
-          idProducto: variante.idProducto,
-          sku: variante.sku,
-          idListaPrecio: variante.idListaPrecio,
-          estado: variante.estado,
-        },
-        producto: presentacion.producto,
-        categoria: presentacion.producto.categoria,
-        listaPrecio: variante.listaPrecio,
-        precio: precio
-          ? { precioUnitario: precio.precioUnitario, estado: precio.estado }
-          : null,
-      });
-
-      if (cantidadResultante > MAX_CANTIDAD_LINEA) {
-        throw new ConflictException(
-          `La cantidad de una línea no puede superar ${MAX_CANTIDAD_LINEA} unidades.`,
-        );
-      }
-
-      const stockActual = inventario?.stockActual ?? 0;
-      if (cantidadResultante > stockActual) {
-        throw new ConflictException(
-          `Stock insuficiente: disponible ${stockActual}, solicitado ${cantidadResultante}.`,
-        );
-      }
+      this.validarLinea(cantidadResultante, par, precio);
+      this.validarStockYTope(cantidadResultante, inventario?.stockActual ?? 0);
 
       if (!existente && lineas >= MAX_LINEAS_CARRITO) {
         throw new ConflictException(
@@ -262,6 +224,60 @@ export class CarritoService {
           },
         });
       }
+    });
+
+    return this.obtener(idUsuario);
+  }
+
+  /**
+   * Replaces the quantity of one line with an absolute value; it never adds.
+   * The cart row is locked first, so two concurrent PATCHes serialize and the
+   * final quantity is one of the two instead of an interleaved read/write.
+   *
+   * The line must belong to the caller's cart. Another user's line is reported
+   * as 404 so the endpoint does not disclose that it exists.
+   */
+  async actualizarCantidad(
+    idUsuario: number,
+    idDetalle: number,
+    dto: ActualizarItemCarritoDto,
+  ): Promise<CarritoDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
+
+      const linea = await tx.carritoDetalle.findFirst({
+        where: { idDetalle, idCarrito },
+        select: { idDetalle: true, idVariante: true, idPresentacion: true },
+      });
+      if (!linea) {
+        throw new NotFoundException('Línea del carrito no encontrada.');
+      }
+
+      const par = await this.cargarParCatalogo(tx, linea.idVariante, linea.idPresentacion);
+
+      const [precio, inventario] = await Promise.all([
+        tx.precioPresentacion.findUnique({
+          where: {
+            idListaPrecio_idPresentacion: {
+              idListaPrecio: par.variante.idListaPrecio,
+              idPresentacion: linea.idPresentacion,
+            },
+          },
+          select: { precioUnitario: true, estado: true },
+        }),
+        tx.inventario.findUnique({
+          where: { idVariante: linea.idVariante },
+          select: { stockActual: true },
+        }),
+      ]);
+
+      this.validarLinea(dto.cantidad, par, precio);
+      this.validarStockYTope(dto.cantidad, inventario?.stockActual ?? 0);
+
+      await tx.carritoDetalle.update({
+        where: { idDetalle: linea.idDetalle },
+        data: { cantidad: dto.cantidad },
+      });
     });
 
     return this.obtener(idUsuario);
@@ -422,6 +438,96 @@ export class CarritoService {
     `);
     const fila = filas[0];
     return { count: fila?.lineas ?? 0, unidades: fila?.unidades ?? 0 };
+  }
+
+  /**
+   * Loads the variant and presentation a cart write needs. Both rows must
+   * exist: the ids come from the client, so a miss is 404.
+   */
+  private async cargarParCatalogo(
+    tx: Prisma.TransactionClient,
+    idVariante: number,
+    idPresentacion: number,
+  ): Promise<ParCatalogo> {
+    const [variante, presentacion] = await Promise.all([
+      tx.productoVariante.findUnique({
+        where: { idVariante },
+        select: {
+          idVariante: true,
+          idProducto: true,
+          sku: true,
+          idListaPrecio: true,
+          estado: true,
+          listaPrecio: {
+            select: {
+              idListaPrecio: true,
+              idProducto: true,
+              nombre: true,
+              estado: true,
+            },
+          },
+        },
+      }),
+      tx.presentacion.findUnique({
+        where: { idPresentacion },
+        select: {
+          idPresentacion: true,
+          idProducto: true,
+          nombre: true,
+          salto: true,
+          minimo: true,
+          estado: true,
+          producto: {
+            select: {
+              idProducto: true,
+              nombre: true,
+              estado: true,
+              categoria: { select: { idCategoria: true, estado: true } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    if (!variante) {
+      throw new NotFoundException('Variante no encontrada.');
+    }
+    if (!presentacion) {
+      throw new NotFoundException('Presentación no encontrada.');
+    }
+
+    return { variante, presentacion };
+  }
+
+  /** Runs the validator shared with crearPedido over a loaded catalog pair. */
+  private validarLinea(
+    cantidad: number,
+    par: ParCatalogo,
+    precio: PrecioCatalogo | null,
+  ): void {
+    validarLineaCarrito({
+      cantidad,
+      presentacion: par.presentacion,
+      variante: par.variante,
+      producto: par.presentacion.producto,
+      categoria: par.presentacion.producto.categoria,
+      listaPrecio: par.variante.listaPrecio,
+      precio,
+    });
+  }
+
+  /** Per-line hard cap and stock check; neither reserves stock. */
+  private validarStockYTope(cantidad: number, stockActual: number): void {
+    if (cantidad > MAX_CANTIDAD_LINEA) {
+      throw new ConflictException(
+        `La cantidad de una línea no puede superar ${MAX_CANTIDAD_LINEA} unidades.`,
+      );
+    }
+    if (cantidad > stockActual) {
+      throw new ConflictException(
+        `Stock insuficiente: disponible ${stockActual}, solicitado ${cantidad}.`,
+      );
+    }
   }
 
   private async imagenesPrincipales(

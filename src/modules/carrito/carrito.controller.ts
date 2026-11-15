@@ -4,6 +4,9 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
+  ParseIntPipe,
+  Patch,
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
@@ -13,6 +16,7 @@ import type { AuthUser } from '../../common/decorators/current-user.decorator.js
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { CarritoService } from './carrito.service.js';
+import { ActualizarItemCarritoDto } from './dto/actualizar-item.dto.js';
 import { AgregarItemCarritoDto } from './dto/agregar-item.dto.js';
 import { CarritoCountDto, CarritoDto } from './dto/carrito.dto.js';
 
@@ -47,5 +51,17 @@ export class CarritoController {
     @Body() dto: AgregarItemCarritoDto,
   ): Promise<CarritoDto> {
     return this.carritoService.agregarItem(user.sub, dto);
+  }
+
+  @Patch('items/:idDetalle')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiOkResponse({ type: CarritoDto })
+  actualizar(
+    @CurrentUser() user: AuthUser,
+    @Param('idDetalle', ParseIntPipe) idDetalle: number,
+    @Body() dto: ActualizarItemCarritoDto,
+  ): Promise<CarritoDto> {
+    return this.carritoService.actualizarCantidad(user.sub, idDetalle, dto);
   }
 }
