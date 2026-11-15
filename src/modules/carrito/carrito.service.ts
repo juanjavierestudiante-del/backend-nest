@@ -1,11 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   EstadoGenerico,
   EstadoProducto,
   Prisma,
 } from '@prisma/client';
+import { asegurarYBloquearCarrito } from '../../common/utils/carrito-lock.util.js';
+import { validarLineaCarrito } from '../../common/utils/carrito-linea.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from '../pedidos/dinero.util.js';
+import { MAX_CANTIDAD_LINEA, MAX_LINEAS_CARRITO } from './carrito.constants.js';
+import { AgregarItemCarritoDto } from './dto/agregar-item.dto.js';
 import {
   CarritoCountDto,
   CarritoDto,
@@ -108,6 +112,160 @@ function motivoCatalogo(fila: FilaCarrito): string | null {
 @Injectable()
 export class CarritoService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Adds physical units to the cart. The cart row is locked first, so two
+   * concurrent POSTs for the same pair serialize: the second waits, sees the
+   * existing line and sums instead of tripping the unique constraint.
+   *
+   * The quantity is validated over the RESULTING line (existing + delta), and
+   * stock is checked without reserving it: the final check happens when the
+   * order is confirmed.
+   */
+  async agregarItem(idUsuario: number, dto: AgregarItemCarritoDto): Promise<CarritoDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
+
+      const [variante, presentacion] = await Promise.all([
+        tx.productoVariante.findUnique({
+          where: { idVariante: dto.idVariante },
+          select: {
+            idVariante: true,
+            idProducto: true,
+            sku: true,
+            idListaPrecio: true,
+            estado: true,
+            listaPrecio: {
+              select: {
+                idListaPrecio: true,
+                idProducto: true,
+                nombre: true,
+                estado: true,
+              },
+            },
+          },
+        }),
+        tx.presentacion.findUnique({
+          where: { idPresentacion: dto.idPresentacion },
+          select: {
+            idPresentacion: true,
+            idProducto: true,
+            nombre: true,
+            salto: true,
+            minimo: true,
+            estado: true,
+            producto: {
+              select: {
+                idProducto: true,
+                nombre: true,
+                estado: true,
+                categoria: { select: { idCategoria: true, estado: true } },
+              },
+            },
+          },
+        }),
+      ]);
+
+      if (!variante) {
+        throw new NotFoundException('Variante no encontrada.');
+      }
+      if (!presentacion) {
+        throw new NotFoundException('Presentación no encontrada.');
+      }
+
+      const [precio, inventario, existente, lineas] = await Promise.all([
+        tx.precioPresentacion.findUnique({
+          where: {
+            idListaPrecio_idPresentacion: {
+              idListaPrecio: variante.idListaPrecio,
+              idPresentacion: presentacion.idPresentacion,
+            },
+          },
+          select: { precioUnitario: true, estado: true },
+        }),
+        tx.inventario.findUnique({
+          where: { idVariante: variante.idVariante },
+          select: { stockActual: true },
+        }),
+        tx.carritoDetalle.findUnique({
+          where: {
+            idCarrito_idVariante_idPresentacion: {
+              idCarrito,
+              idVariante: dto.idVariante,
+              idPresentacion: dto.idPresentacion,
+            },
+          },
+          select: { idDetalle: true, cantidad: true },
+        }),
+        tx.carritoDetalle.count({ where: { idCarrito } }),
+      ]);
+
+      const cantidadResultante = (existente?.cantidad ?? 0) + dto.cantidad;
+
+      // Shared with crearPedido: same catalog states, price and quantity rules.
+      validarLineaCarrito({
+        cantidad: cantidadResultante,
+        presentacion: {
+          idPresentacion: presentacion.idPresentacion,
+          idProducto: presentacion.idProducto,
+          nombre: presentacion.nombre,
+          salto: presentacion.salto,
+          minimo: presentacion.minimo,
+          estado: presentacion.estado,
+        },
+        variante: {
+          idVariante: variante.idVariante,
+          idProducto: variante.idProducto,
+          sku: variante.sku,
+          idListaPrecio: variante.idListaPrecio,
+          estado: variante.estado,
+        },
+        producto: presentacion.producto,
+        categoria: presentacion.producto.categoria,
+        listaPrecio: variante.listaPrecio,
+        precio: precio
+          ? { precioUnitario: precio.precioUnitario, estado: precio.estado }
+          : null,
+      });
+
+      if (cantidadResultante > MAX_CANTIDAD_LINEA) {
+        throw new ConflictException(
+          `La cantidad de una línea no puede superar ${MAX_CANTIDAD_LINEA} unidades.`,
+        );
+      }
+
+      const stockActual = inventario?.stockActual ?? 0;
+      if (cantidadResultante > stockActual) {
+        throw new ConflictException(
+          `Stock insuficiente: disponible ${stockActual}, solicitado ${cantidadResultante}.`,
+        );
+      }
+
+      if (!existente && lineas >= MAX_LINEAS_CARRITO) {
+        throw new ConflictException(
+          `El carrito no puede tener más de ${MAX_LINEAS_CARRITO} líneas.`,
+        );
+      }
+
+      if (existente) {
+        await tx.carritoDetalle.update({
+          where: { idDetalle: existente.idDetalle },
+          data: { cantidad: cantidadResultante },
+        });
+      } else {
+        await tx.carritoDetalle.create({
+          data: {
+            idCarrito,
+            idVariante: dto.idVariante,
+            idPresentacion: dto.idPresentacion,
+            cantidad: cantidadResultante,
+          },
+        });
+      }
+    });
+
+    return this.obtener(idUsuario);
+  }
 
   /**
    * Reads the user's cart in two flat queries: cart lines (Q1) and the main

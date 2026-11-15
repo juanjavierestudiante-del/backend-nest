@@ -1,4 +1,11 @@
-import { Controller, Get } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { RolUsuario } from '@prisma/client';
@@ -6,6 +13,7 @@ import type { AuthUser } from '../../common/decorators/current-user.decorator.js
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { CarritoService } from './carrito.service.js';
+import { AgregarItemCarritoDto } from './dto/agregar-item.dto.js';
 import { CarritoCountDto, CarritoDto } from './dto/carrito.dto.js';
 
 /** Cart reads. Only CLIENTE may use the cart; ADMIN/EMPLEADO get 403. */
@@ -28,5 +36,16 @@ export class CarritoController {
   @ApiOkResponse({ type: CarritoDto })
   obtener(@CurrentUser() user: AuthUser): Promise<CarritoDto> {
     return this.carritoService.obtener(user.sub);
+  }
+
+  @Post('items')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @ApiOkResponse({ type: CarritoDto })
+  agregar(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: AgregarItemCarritoDto,
+  ): Promise<CarritoDto> {
+    return this.carritoService.agregarItem(user.sub, dto);
   }
 }

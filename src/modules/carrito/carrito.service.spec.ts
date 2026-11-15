@@ -1,3 +1,4 @@
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { EstadoGenerico, EstadoProducto, Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { CarritoService } from './carrito.service.js';
@@ -76,10 +77,61 @@ function fila(overrides: Partial<FilaTest> = {}): FilaTest {
 }
 
 function setup() {
-  const prisma = { $queryRaw: jest.fn() };
+  const tx = {
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn().mockResolvedValue([{ id_carrito: 1 }]),
+    productoVariante: { findUnique: jest.fn() },
+    presentacion: { findUnique: jest.fn() },
+    precioPresentacion: { findUnique: jest.fn() },
+    inventario: { findUnique: jest.fn() },
+    carritoDetalle: {
+      findUnique: jest.fn(),
+      count: jest.fn(),
+      update: jest.fn(),
+      create: jest.fn(),
+    },
+  };
+  const prisma = {
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn((cb: (client: typeof tx) => unknown) => cb(tx)),
+  };
   const service = new CarritoService(prisma as unknown as PrismaService);
-  return { service, prisma };
+  return { service, prisma, tx };
 }
+
+const VARIANTE = {
+  idVariante: 20,
+  idProducto: 40,
+  sku: 'P00040-001',
+  idListaPrecio: 50,
+  estado: EstadoGenerico.Activo,
+  listaPrecio: {
+    idListaPrecio: 50,
+    idProducto: 40,
+    nombre: 'Principal',
+    estado: EstadoGenerico.Activo,
+  },
+};
+
+const PRESENTACION = {
+  idPresentacion: 30,
+  idProducto: 40,
+  nombre: 'Unidad',
+  salto: 1,
+  minimo: 1,
+  estado: EstadoGenerico.Activo,
+  producto: {
+    idProducto: 40,
+    nombre: 'Globos',
+    estado: EstadoProducto.Activo,
+    categoria: { idCategoria: 70, estado: EstadoGenerico.Activo },
+  },
+};
+
+const PRECIO = {
+  precioUnitario: new Prisma.Decimal('10.0000'),
+  estado: EstadoGenerico.Activo,
+};
 
 describe('CarritoService', () => {
   describe('obtener', () => {
@@ -220,6 +272,127 @@ describe('CarritoService', () => {
       prisma.$queryRaw.mockResolvedValueOnce([]);
 
       await expect(service.contar(1)).resolves.toEqual({ count: 0, unidades: 0 });
+    });
+  });
+
+  describe('agregarItem', () => {
+    const dto = { idVariante: 20, idPresentacion: 30, cantidad: 3 };
+    const carritoVacio = {
+      idCarrito: 1,
+      fechaCreacion: FECHA,
+      items: [],
+      total: '0.00',
+      lineas: 0,
+      unidades: 0,
+    };
+
+    function preparar(
+      overrides: {
+        variante?: unknown;
+        presentacion?: unknown;
+        precio?: unknown;
+        stock?: number;
+        existente?: unknown;
+        lineas?: number;
+      } = {},
+    ) {
+      const ctx = setup();
+      ctx.tx.productoVariante.findUnique.mockResolvedValue(
+        overrides.variante === undefined ? VARIANTE : overrides.variante,
+      );
+      ctx.tx.presentacion.findUnique.mockResolvedValue(
+        overrides.presentacion === undefined ? PRESENTACION : overrides.presentacion,
+      );
+      ctx.tx.precioPresentacion.findUnique.mockResolvedValue(
+        overrides.precio === undefined ? PRECIO : overrides.precio,
+      );
+      ctx.tx.inventario.findUnique.mockResolvedValue({ stockActual: overrides.stock ?? 100 });
+      ctx.tx.carritoDetalle.findUnique.mockResolvedValue(
+        overrides.existente === undefined ? null : overrides.existente,
+      );
+      ctx.tx.carritoDetalle.count.mockResolvedValue(overrides.lineas ?? 0);
+      jest.spyOn(ctx.service, 'obtener').mockResolvedValue(carritoVacio);
+      return ctx;
+    }
+
+    it('bloquea el carrito antes de leer y crea la línea nueva', async () => {
+      const { service, tx } = preparar();
+
+      await service.agregarItem(1, dto);
+
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.productoVariante.findUnique.mock.invocationCallOrder[0],
+      );
+      expect(tx.carritoDetalle.create).toHaveBeenCalledWith({
+        data: { idCarrito: 1, idVariante: 20, idPresentacion: 30, cantidad: 3 },
+      });
+      expect(tx.carritoDetalle.update).not.toHaveBeenCalled();
+    });
+
+    it('suma sobre la línea existente y valida la cantidad resultante', async () => {
+      const { service, tx } = preparar({ existente: { idDetalle: 10, cantidad: 2 } });
+
+      await service.agregarItem(1, dto);
+
+      expect(tx.carritoDetalle.update).toHaveBeenCalledWith({
+        where: { idDetalle: 10 },
+        data: { cantidad: 5 },
+      });
+      expect(tx.carritoDetalle.create).not.toHaveBeenCalled();
+    });
+
+    it('rechaza con 400 una cantidad resultante que rompe el salto', async () => {
+      const { service } = preparar({
+        presentacion: { ...PRESENTACION, salto: 2, minimo: 2 },
+        existente: { idDetalle: 10, cantidad: 2 },
+      });
+
+      await expect(service.agregarItem(1, { ...dto, cantidad: 1 })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('rechaza con 404 una variante inexistente', async () => {
+      const { service } = preparar({ variante: null });
+
+      await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rechaza con 404 una presentación inexistente', async () => {
+      const { service } = preparar({ presentacion: null });
+
+      await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rechaza con 409 un producto inactivo', async () => {
+      const { service } = preparar({
+        presentacion: {
+          ...PRESENTACION,
+          producto: { ...PRESENTACION.producto, estado: EstadoProducto.Inactivo },
+        },
+      });
+
+      await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rechaza con 409 stock insuficiente para la cantidad resultante', async () => {
+      const { service } = preparar({ stock: 2 });
+
+      await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rechaza con 409 el tope de 10000 unidades', async () => {
+      const { service } = preparar({ stock: 20_000 });
+
+      await expect(
+        service.agregarItem(1, { ...dto, cantidad: 10_001 }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rechaza con 409 el tope de 50 líneas', async () => {
+      const { service } = preparar({ lineas: 50 });
+
+      await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
     });
   });
 });
