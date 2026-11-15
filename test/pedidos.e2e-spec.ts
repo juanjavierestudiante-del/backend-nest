@@ -486,6 +486,75 @@ describeDb('Pedidos HTTP — lecturas con propiedad (e2e)', () => {
     expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(1);
   });
 
+  it('producto desactivado => 409 y no vacía el carrito', async () => {
+    await vaciarCarrito(clienteA.id_usuario);
+
+    const categoria = await prisma.categoria.create({
+      data: {
+        nombre: `Cat inactiva ${sufijo}`,
+        slug: `cat-inactiva-${sufijo}`,
+      },
+    });
+    const producto = await prisma.producto.create({
+      data: {
+        idCategoria: categoria.idCategoria,
+        nombre: `Prod inactivo ${sufijo}`,
+        slug: `prod-inactivo-${sufijo}`,
+      },
+    });
+    const productoFull = await prisma.producto.findUniqueOrThrow({
+      where: { idProducto: producto.idProducto },
+    });
+    const presentacion = await prisma.$transaction(async (tx) => {
+      const creada = await tx.presentacion.create({
+        data: {
+          idProducto: producto.idProducto,
+          nombre: 'Unidad',
+          unidadesReferencia: 1,
+          salto: 1,
+          minimo: 1,
+          principal: true,
+        },
+      });
+      await tx.precioPresentacion.create({
+        data: {
+          idListaPrecio: productoFull.idListaPrincipal!,
+          idPresentacion: creada.idPresentacion,
+          precioUnitario: PRECIO_UNIDAD,
+        },
+      });
+      return creada;
+    });
+    const variante = await prisma.productoVariante.findFirstOrThrow({
+      where: { idProducto: producto.idProducto },
+      select: { idVariante: true },
+    });
+    await prisma.producto.update({
+      where: { idProducto: producto.idProducto },
+      data: { estado: 'Activo' },
+    });
+
+    const idCarrito = await ponerEnCarrito(clienteA.id_usuario, [
+      {
+        idVariante: variante.idVariante,
+        idPresentacion: presentacion.idPresentacion,
+        cantidad: 1,
+      },
+    ]);
+    await prisma.producto.update({
+      where: { idProducto: producto.idProducto },
+      data: { estado: 'Inactivo' },
+    });
+
+    await http
+      .post('/pedidos')
+      .set('Authorization', `Bearer ${tokenClienteA}`)
+      .send(datosPedido)
+      .expect(409);
+
+    expect(await prisma.carritoDetalle.count({ where: { idCarrito } })).toBe(1);
+  });
+
   // ---- PATCH /pedidos/:id/cancelar ----
   it('PATCH /pedidos/:id/cancelar sin token => 401', async () => {
     await http.patch('/pedidos/1/cancelar').send({}).expect(401);

@@ -15,6 +15,11 @@ import {
 } from '@prisma/client';
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
+import { asegurarYBloquearCarrito } from '../../common/utils/carrito-lock.util.js';
+import {
+  validarCantidad,
+  validarLineaCarrito,
+} from '../../common/utils/carrito-linea.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from './dinero.util.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
@@ -165,24 +170,6 @@ function mapearDetalle(pedido: DetalleRow, ocultarConfirmacion: boolean): Pedido
   };
 }
 
-/**
- * A line quantity must be positive, a multiple of the presentation step and
- * never below its minimum. Shared by order creation and confirmation so both
- * paths reject the same invalid quantities.
- */
-function validarCantidad(
-  cantidad: number,
-  salto: number,
-  minimo: number,
-  etiqueta: string,
-): void {
-  if (cantidad <= 0 || cantidad % salto !== 0 || cantidad < minimo) {
-    throw new BadRequestException(
-      `La cantidad de ${etiqueta} debe ser múltiplo de ${salto} y al menos ${minimo}.`,
-    );
-  }
-}
-
 @Injectable()
 export class PedidosService {
   private readonly txTimeoutMs: number;
@@ -225,37 +212,24 @@ export class PedidosService {
   }
 
   /**
-   * Locks the user's cart row for the rest of the transaction. Two concurrent
-   * checkouts would otherwise both read a non-empty cart and create two
-   * orders; the second now waits for the first to empty it and then fails with
-   * "empty cart".
-   */
-  private async lockCarrito(
-    tx: Prisma.TransactionClient,
-    idUsuario: number,
-  ): Promise<void> {
-    await tx.$queryRaw(Prisma.sql`
-      SELECT id_carrito FROM carrito
-      WHERE id_usuario = ${idUsuario}
-      FOR UPDATE
-    `);
-  }
-
-  /**
    * Creates a PENDIENTE order from the user's cart. Stock is NOT touched here
    * (it is discounted on confirmation). Snapshots every price/name/sku so a
    * later catalog change does not alter the order.
    */
   async crearPedido(idUsuario: number, dto: CrearPedidoDto) {
     return this.prisma.$transaction(async (tx) => {
-      await this.lockCarrito(tx, idUsuario);
+      const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
 
       const carrito = await tx.carrito.findUnique({
-        where: { idUsuario },
+        where: { idCarrito },
         include: {
           items: {
             include: {
-              presentacion: { include: { producto: { include: { atributoPrincipal: true } } } },
+              presentacion: {
+                include: {
+                  producto: { include: { atributoPrincipal: true, categoria: true } },
+                },
+              },
               variante: { include: { listaPrecio: true, valor: true } },
             },
           },
@@ -312,30 +286,47 @@ export class PedidosService {
         const { presentacion, variante } = item;
         const producto = presentacion.producto;
 
-        validarCantidad(
-          item.cantidad,
-          presentacion.salto,
-          presentacion.minimo,
-          presentacion.nombre,
-        );
-        if (presentacion.estado !== 'Activo') {
-          throw new BadRequestException(`La presentación ${presentacion.nombre} no está activa.`);
-        }
-        if (variante.estado !== 'Activo') {
-          throw new BadRequestException(`La variante ${variante.sku} no está activa.`);
-        }
-        if (variante.listaPrecio.estado !== 'Activo') {
-          throw new BadRequestException(`La lista ${variante.listaPrecio.nombre} no está activa.`);
-        }
-
         const precio = precioPor.get(
           `${variante.idListaPrecio}:${presentacion.idPresentacion}`,
         );
-        if (!precio || precio.estado !== 'Activo') {
-          throw new BadRequestException(`No disponible para este color: ${presentacion.nombre}.`);
-        }
+        const precioUnitario = validarLineaCarrito({
+          cantidad: item.cantidad,
+          presentacion: {
+            idPresentacion: presentacion.idPresentacion,
+            idProducto: presentacion.idProducto,
+            nombre: presentacion.nombre,
+            salto: presentacion.salto,
+            minimo: presentacion.minimo,
+            estado: presentacion.estado,
+          },
+          variante: {
+            idVariante: variante.idVariante,
+            idProducto: variante.idProducto,
+            sku: variante.sku,
+            idListaPrecio: variante.idListaPrecio,
+            estado: variante.estado,
+          },
+          producto: {
+            idProducto: producto.idProducto,
+            nombre: producto.nombre,
+            estado: producto.estado,
+          },
+          categoria: {
+            idCategoria: producto.categoria.idCategoria,
+            estado: producto.categoria.estado,
+          },
+          listaPrecio: {
+            idListaPrecio: variante.listaPrecio.idListaPrecio,
+            idProducto: variante.listaPrecio.idProducto,
+            nombre: variante.listaPrecio.nombre,
+            estado: variante.listaPrecio.estado,
+          },
+          precio: precio
+            ? { precioUnitario: precio.precioUnitario, estado: precio.estado }
+            : null,
+        });
 
-        const totalLinea = calcularTotalLinea(item.cantidad, precio.precioUnitario);
+        const totalLinea = calcularTotalLinea(item.cantidad, precioUnitario);
         total = total.plus(totalLinea);
 
         lineas.push({
@@ -343,7 +334,7 @@ export class PedidosService {
           idPresentacion: presentacion.idPresentacion,
           idListaPrecio: variante.idListaPrecio,
           cantidad: item.cantidad,
-          precioUnitario: precio.precioUnitario,
+          precioUnitario,
           totalLinea,
           saltoUsado: presentacion.salto,
           minimoUsado: presentacion.minimo,
