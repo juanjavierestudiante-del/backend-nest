@@ -1,0 +1,301 @@
+import { Injectable } from '@nestjs/common';
+import {
+  EstadoGenerico,
+  EstadoProducto,
+  Prisma,
+} from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service.js';
+import { calcularTotalLinea } from '../pedidos/dinero.util.js';
+import {
+  CarritoCountDto,
+  CarritoDto,
+  CarritoItemDto,
+} from './dto/carrito.dto.js';
+
+/** Flat row returned by the single cart query (Q1). */
+interface FilaCarrito {
+  id_carrito: number;
+  fecha_creacion: Date;
+  id_detalle: number | null;
+  cantidad: number | null;
+  id_variante: number | null;
+  id_presentacion: number | null;
+  variante_id_producto: number | null;
+  sku: string | null;
+  variante_estado: EstadoGenerico | null;
+  id_lista_precio: number | null;
+  lista_id_producto: number | null;
+  lista_nombre: string | null;
+  lista_estado: EstadoGenerico | null;
+  id_valor: number | null;
+  color_valor: string | null;
+  color_visual: string | null;
+  presentacion_id_producto: number | null;
+  presentacion_nombre: string | null;
+  unidades_referencia: number | null;
+  salto: number | null;
+  minimo: number | null;
+  presentacion_estado: EstadoGenerico | null;
+  id_producto: number | null;
+  producto_nombre: string | null;
+  producto_slug: string | null;
+  producto_estado: EstadoProducto | null;
+  id_categoria: number | null;
+  categoria_estado: EstadoGenerico | null;
+  precio_unitario: Prisma.Decimal | null;
+  precio_estado: EstadoGenerico | null;
+  stock_actual: number | null;
+}
+
+interface FilaImagen {
+  id_producto: number;
+  id_imagen: number;
+  url: string;
+}
+
+interface FilaConteo {
+  lineas: number;
+  unidades: number;
+}
+
+function cantidadValida(cantidad: number, salto: number, minimo: number): boolean {
+  return cantidad > 0 && cantidad % salto === 0 && cantidad >= minimo;
+}
+
+/**
+ * Returns the first catalog reason that makes a line unusable, or null when it
+ * is purchasable. Mirrors validarLineaCarrito so reads and writes agree.
+ */
+function motivoCatalogo(fila: FilaCarrito): string | null {
+  if (fila.variante_id_producto !== fila.presentacion_id_producto) {
+    return 'Variante y presentación no pertenecen al mismo producto.';
+  }
+  if (fila.id_producto !== fila.presentacion_id_producto) {
+    return 'La presentación no pertenece al producto.';
+  }
+  if (fila.lista_id_producto !== fila.id_producto) {
+    return 'La lista de precios no pertenece al producto.';
+  }
+  if (fila.presentacion_estado !== EstadoGenerico.Activo) {
+    return `La presentación ${fila.presentacion_nombre} no está activa.`;
+  }
+  if (fila.variante_estado !== EstadoGenerico.Activo) {
+    return `La variante ${fila.sku} no está activa.`;
+  }
+  if (fila.producto_estado !== EstadoProducto.Activo) {
+    return `El producto ${fila.producto_nombre} no está activo.`;
+  }
+  if (fila.categoria_estado !== EstadoGenerico.Activo) {
+    return `La categoría del producto ${fila.producto_nombre} no está activa.`;
+  }
+  if (fila.lista_estado !== EstadoGenerico.Activo) {
+    return `La lista ${fila.lista_nombre} no está activa.`;
+  }
+  if (fila.precio_unitario === null || fila.precio_estado !== EstadoGenerico.Activo) {
+    return `No disponible para este color: ${fila.presentacion_nombre}.`;
+  }
+  if (
+    fila.cantidad === null ||
+    fila.salto === null ||
+    fila.minimo === null ||
+    !cantidadValida(fila.cantidad, fila.salto, fila.minimo)
+  ) {
+    return `La cantidad debe ser múltiplo de ${fila.salto} y al menos ${fila.minimo}.`;
+  }
+  return null;
+}
+
+@Injectable()
+export class CarritoService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Reads the user's cart in two flat queries: cart lines (Q1) and the main
+   * product image (Q2). A missing cart returns an empty payload with a null
+   * id; reads never create or mutate rows.
+   */
+  async obtener(idUsuario: number): Promise<CarritoDto> {
+    const filas = await this.prisma.$queryRaw<FilaCarrito[]>(Prisma.sql`
+      SELECT c.id_carrito,
+             c.fecha_creacion,
+             d.id_detalle,
+             d.cantidad,
+             d.id_variante,
+             d.id_presentacion,
+             v.id_producto AS variante_id_producto,
+             v.sku,
+             v.estado AS variante_estado,
+             v.id_lista_precio,
+             lp.id_producto AS lista_id_producto,
+             lp.nombre AS lista_nombre,
+             lp.estado AS lista_estado,
+             va.id_valor,
+             va.valor AS color_valor,
+             va.visual_value AS color_visual,
+             p.id_producto AS presentacion_id_producto,
+             p.nombre AS presentacion_nombre,
+             p.unidades_referencia,
+             p.salto,
+             p.minimo,
+             p.estado AS presentacion_estado,
+             prod.id_producto,
+             prod.nombre AS producto_nombre,
+             prod.slug AS producto_slug,
+             prod.estado AS producto_estado,
+             cat.id_categoria,
+             cat.estado AS categoria_estado,
+             pp.precio_unitario,
+             pp.estado AS precio_estado,
+             inv.stock_actual
+        FROM carrito c
+        LEFT JOIN carrito_detalle d ON d.id_carrito = c.id_carrito
+        LEFT JOIN producto_variante v ON v.id_variante = d.id_variante
+        LEFT JOIN presentacion p ON p.id_presentacion = d.id_presentacion
+        LEFT JOIN producto prod ON prod.id_producto = p.id_producto
+        LEFT JOIN categoria cat ON cat.id_categoria = prod.id_categoria
+        LEFT JOIN lista_precio lp ON lp.id_lista_precio = v.id_lista_precio
+        LEFT JOIN valor_atributo va ON va.id_valor = v.id_valor
+        LEFT JOIN precio_presentacion pp
+               ON pp.id_lista_precio = v.id_lista_precio
+              AND pp.id_presentacion = p.id_presentacion
+        LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
+       WHERE c.id_usuario = ${idUsuario}
+       ORDER BY d.id_detalle ASC
+    `);
+
+    const primera = filas[0];
+    if (!primera) {
+      return this.vacio(null);
+    }
+
+    const conLineas = filas.filter((fila) => fila.id_detalle !== null);
+    if (conLineas.length === 0) {
+      return this.vacio(primera.id_carrito, primera.fecha_creacion);
+    }
+
+    const idsProducto = [
+      ...new Set(
+        conLineas
+          .map((fila) => fila.id_producto)
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    const imagenPorProducto = await this.imagenesPrincipales(idsProducto);
+
+    let total = new Prisma.Decimal(0);
+    let unidades = 0;
+    const items: CarritoItemDto[] = conLineas.map((fila) => {
+      const cantidad = fila.cantidad as number;
+      const stockActual = fila.stock_actual ?? 0;
+      const motivo = motivoCatalogo(fila);
+      const disponible = motivo === null;
+      const stockSuficiente = stockActual >= cantidad;
+      const precioUnitario = fila.precio_unitario;
+      const totalLinea =
+        disponible && precioUnitario !== null
+          ? calcularTotalLinea(cantidad, precioUnitario)
+          : null;
+
+      unidades += cantidad;
+      if (totalLinea !== null) {
+        total = total.plus(totalLinea);
+      }
+
+      return {
+        idDetalle: fila.id_detalle as number,
+        cantidad,
+        precioUnitario: precioUnitario ? precioUnitario.toString() : null,
+        totalLinea: totalLinea ? totalLinea.toFixed(2) : null,
+        stockActual,
+        disponible,
+        stockSuficiente,
+        motivo:
+          motivo ??
+          (stockSuficiente ? null : `Stock insuficiente: disponible ${stockActual}.`),
+        producto: {
+          idProducto: fila.id_producto as number,
+          nombre: fila.producto_nombre as string,
+          slug: fila.producto_slug as string,
+          imagenPrincipal: imagenPorProducto.get(fila.id_producto as number) ?? null,
+        },
+        variante: {
+          idVariante: fila.id_variante as number,
+          sku: fila.sku as string,
+          color:
+            fila.id_valor !== null
+              ? {
+                  idValor: fila.id_valor,
+                  valor: fila.color_valor as string,
+                  visualValue: fila.color_visual,
+                }
+              : null,
+        },
+        presentacion: {
+          idPresentacion: fila.id_presentacion as number,
+          nombre: fila.presentacion_nombre as string,
+          unidadesReferencia: fila.unidades_referencia as number,
+          salto: fila.salto as number,
+          minimo: fila.minimo as number,
+        },
+      };
+    });
+
+    return {
+      idCarrito: primera.id_carrito,
+      fechaCreacion: primera.fecha_creacion,
+      items,
+      total: total.toFixed(2),
+      lineas: items.length,
+      unidades,
+    };
+  }
+
+  /**
+   * Lightweight badge data: line count (including unavailable lines) and total
+   * physical units. Missing cart => zeroes.
+   */
+  async contar(idUsuario: number): Promise<CarritoCountDto> {
+    const filas = await this.prisma.$queryRaw<FilaConteo[]>(Prisma.sql`
+      SELECT COUNT(d.id_detalle)::int AS lineas,
+             COALESCE(SUM(d.cantidad), 0)::int AS unidades
+        FROM carrito c
+        LEFT JOIN carrito_detalle d ON d.id_carrito = c.id_carrito
+       WHERE c.id_usuario = ${idUsuario}
+    `);
+    const fila = filas[0];
+    return { count: fila?.lineas ?? 0, unidades: fila?.unidades ?? 0 };
+  }
+
+  private async imagenesPrincipales(
+    idsProducto: number[],
+  ): Promise<Map<number, { idImagen: number; url: string }>> {
+    if (idsProducto.length === 0) return new Map();
+
+    const filas = await this.prisma.$queryRaw<FilaImagen[]>(Prisma.sql`
+      SELECT DISTINCT ON (i.id_producto)
+             i.id_producto,
+             i.id_imagen,
+             i.url
+        FROM imagen_producto i
+       WHERE i.id_producto IN (${Prisma.join(idsProducto)})
+         AND i.estado = 'Activo'
+       ORDER BY i.id_producto ASC,
+                i.principal DESC,
+                i.orden_imagen ASC,
+                i.id_imagen ASC
+    `);
+
+    return new Map(filas.map((fila) => [fila.id_producto, { idImagen: fila.id_imagen, url: fila.url }]));
+  }
+
+  private vacio(idCarrito: number | null, fechaCreacion: Date | null = null): CarritoDto {
+    return {
+      idCarrito,
+      fechaCreacion,
+      items: [],
+      total: new Prisma.Decimal(0).toFixed(2),
+      lineas: 0,
+      unidades: 0,
+    };
+  }
+}
