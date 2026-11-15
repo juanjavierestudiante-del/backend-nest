@@ -89,7 +89,7 @@ describeDb('Auth HTTP (e2e)', () => {
     await app?.close();
   });
 
-  it('registers a CLIENTE user and hides the password', async () => {
+  it('registers a CLIENTE user, creates its cart and hides the password', async () => {
     const res = await http.post('/auth/register').send({
       nombre: 'E2E',
       apellido: 'Auth',
@@ -102,6 +102,11 @@ describeDb('Auth HTTP (e2e)', () => {
     expect(res.body.usuario.email).toBe(email);
     expect(res.body.usuario).not.toHaveProperty('password');
     expect(res.body.accessToken).toEqual(expect.any(String));
+
+    const carrito = await prisma.carrito.findUnique({
+      where: { idUsuario: res.body.usuario.id_usuario as number },
+    });
+    expect(carrito).not.toBeNull();
   });
 
   it('rejects an extra "rol" field (forbidNonWhitelisted)', async () => {

@@ -20,6 +20,7 @@ type CreateArgs = { data: Record<string, unknown> };
 interface PrismaMock {
   usuario: { findUnique: jest.Mock; create: jest.Mock };
   authAccount: { create: jest.Mock };
+  carrito: { create: jest.Mock };
   refreshToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
   $transaction: jest.Mock;
 }
@@ -47,10 +48,12 @@ function makePrismaMock(): PrismaMock {
   const prisma: PrismaMock = {
     usuario: { findUnique: jest.fn(), create: jest.fn() },
     authAccount: { create: jest.fn() },
+    carrito: { create: jest.fn() },
     refreshToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation((cb: (tx: PrismaMock) => unknown) => cb(prisma));
+  prisma.carrito.create.mockResolvedValue({ idCarrito: 1, idUsuario: 1 });
   prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 100 }));
   return prisma;
 }
@@ -132,6 +135,8 @@ describe('AuthService', () => {
       expect(prisma.authAccount.create).toHaveBeenCalledWith({
         data: { idUsuario: 7, provider: ProveedorAuth.LOCAL, providerUserId: '7' },
       });
+      // The cart belongs to the same registration transaction.
+      expect(prisma.carrito.create).toHaveBeenCalledWith({ data: { idUsuario: 7 } });
       expect(result.accessToken).toBe('access-token');
       expect(result.usuario).not.toHaveProperty('password');
     });

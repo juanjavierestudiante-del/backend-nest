@@ -83,6 +83,9 @@ export class AuthService {
             providerUserId: String(creado.id_usuario),
           },
         });
+        // Every CLIENTE owns exactly one cart from the moment it is created.
+        // The cart service still ensures it lazily for older users.
+        await tx.carrito.create({ data: { idUsuario: creado.id_usuario } });
         return creado;
       });
 
