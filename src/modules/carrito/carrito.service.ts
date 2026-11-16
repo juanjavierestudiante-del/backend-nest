@@ -284,6 +284,39 @@ export class CarritoService {
   }
 
   /**
+   * Deletes one cart line, scoped to the caller's cart. Only carrito_detalle is
+   * touched: the carrito row survives and keeps the same id. Another user's
+   * line is 404, exactly like a missing one.
+   */
+  async eliminarItem(idUsuario: number, idDetalle: number): Promise<CarritoDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
+
+      const { count } = await tx.carritoDetalle.deleteMany({
+        where: { idDetalle, idCarrito },
+      });
+      if (count === 0) {
+        throw new NotFoundException('Línea del carrito no encontrada.');
+      }
+    });
+
+    return this.obtener(idUsuario);
+  }
+
+  /**
+   * Empties the caller's cart. Idempotent: an already empty cart still returns
+   * 200 with the empty cart. The carrito row is never deleted.
+   */
+  async vaciar(idUsuario: number): Promise<CarritoDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
+      await tx.carritoDetalle.deleteMany({ where: { idCarrito } });
+    });
+
+    return this.obtener(idUsuario);
+  }
+
+  /**
    * Reads the user's cart in two flat queries: cart lines (Q1) and the main
    * product image (Q2). A missing cart returns an empty payload with a null
    * id; reads never create or mutate rows.

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -9,7 +10,7 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { RolUsuario } from '@prisma/client';
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
@@ -63,5 +64,37 @@ export class CarritoController {
     @Body() dto: ActualizarItemCarritoDto,
   ): Promise<CarritoDto> {
     return this.carritoService.actualizarCantidad(user.sub, idDetalle, dto);
+  }
+
+  @Delete('items/:idDetalle')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Delete one cart line',
+    description:
+      'Deletes only the carrito_detalle row; the carrito row is never deleted. ' +
+      'This endpoint and DELETE /carrito are the only hard deletes allowed in the API.',
+  })
+  @ApiOkResponse({ type: CarritoDto })
+  eliminarItem(
+    @CurrentUser() user: AuthUser,
+    @Param('idDetalle', ParseIntPipe) idDetalle: number,
+  ): Promise<CarritoDto> {
+    return this.carritoService.eliminarItem(user.sub, idDetalle);
+  }
+
+  @Delete()
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Empty the cart',
+    description:
+      'Deletes every carrito_detalle row of the caller and keeps the carrito row. ' +
+      'Idempotent: an already empty cart returns 200 with the empty cart. ' +
+      'This endpoint and DELETE /carrito/items/:idDetalle are the only hard deletes allowed in the API.',
+  })
+  @ApiOkResponse({ type: CarritoDto })
+  vaciar(@CurrentUser() user: AuthUser): Promise<CarritoDto> {
+    return this.carritoService.vaciar(user.sub);
   }
 }

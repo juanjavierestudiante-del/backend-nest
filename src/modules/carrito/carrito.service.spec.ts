@@ -90,7 +90,9 @@ function setup() {
       count: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),
+      deleteMany: jest.fn(),
     },
+    carrito: { delete: jest.fn(), deleteMany: jest.fn() },
   };
   const prisma = {
     $queryRaw: jest.fn(),
@@ -523,6 +525,77 @@ describe('CarritoService', () => {
       await expect(
         service.actualizarCantidad(1, 10, { cantidad: 10_001 }),
       ).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('eliminarItem', () => {
+    const carritoVacio = {
+      idCarrito: 1,
+      fechaCreacion: FECHA,
+      items: [],
+      total: '0.00',
+      lineas: 0,
+      unidades: 0,
+    };
+
+    it('bloquea el carrito antes de borrar solo la línea indicada', async () => {
+      const { service, tx } = setup();
+      tx.carritoDetalle.deleteMany.mockResolvedValue({ count: 1 });
+      jest.spyOn(service, 'obtener').mockResolvedValue(carritoVacio);
+
+      await expect(service.eliminarItem(1, 10)).resolves.toBe(carritoVacio);
+
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.carritoDetalle.deleteMany.mock.invocationCallOrder[0],
+      );
+      expect(tx.carritoDetalle.deleteMany).toHaveBeenCalledWith({
+        where: { idDetalle: 10, idCarrito: 1 },
+      });
+      // The cart row is never deleted by cart line removals.
+      expect(tx.carrito.delete).not.toHaveBeenCalled();
+      expect(tx.carrito.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('rechaza con 404 una línea inexistente o de otro carrito', async () => {
+      const { service, tx } = setup();
+      tx.carritoDetalle.deleteMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.eliminarItem(1, 10)).rejects.toBeInstanceOf(NotFoundException);
+      expect(tx.carrito.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('vaciar', () => {
+    const carritoVacio = {
+      idCarrito: 1,
+      fechaCreacion: FECHA,
+      items: [],
+      total: '0.00',
+      lineas: 0,
+      unidades: 0,
+    };
+
+    it('bloquea el carrito y borra todas sus líneas, sin borrar la fila carrito', async () => {
+      const { service, tx } = setup();
+      tx.carritoDetalle.deleteMany.mockResolvedValue({ count: 3 });
+      jest.spyOn(service, 'obtener').mockResolvedValue(carritoVacio);
+
+      await expect(service.vaciar(1)).resolves.toBe(carritoVacio);
+
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.carritoDetalle.deleteMany.mock.invocationCallOrder[0],
+      );
+      expect(tx.carritoDetalle.deleteMany).toHaveBeenCalledWith({ where: { idCarrito: 1 } });
+      expect(tx.carrito.delete).not.toHaveBeenCalled();
+      expect(tx.carrito.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('es idempotente cuando el carrito ya está vacío', async () => {
+      const { service, tx } = setup();
+      tx.carritoDetalle.deleteMany.mockResolvedValue({ count: 0 });
+      jest.spyOn(service, 'obtener').mockResolvedValue(carritoVacio);
+
+      await expect(service.vaciar(1)).resolves.toBe(carritoVacio);
     });
   });
 });

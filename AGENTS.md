@@ -80,6 +80,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - La lista de precio principal no se renombra ni se desactiva: solo se puede cambiar su `orden`. Renombrarla responde `409` y desactivarla responde `409` mientras el producto no esté Inactivo.
 - El `PATCH` de una lista secundaria solo modifica esa lista; nunca altera la principal.
 - No se puede quitar (desactivar) el precio de la lista principal de una presentación activa: el servicio lo prevalida y responde `409` con un mensaje claro; el trigger diferido queda como red de seguridad.
+- Única excepción a "sin borrados físicos": `DELETE /carrito/items/:idDetalle` y `DELETE /carrito` solo borran filas de `carrito_detalle`; nunca la fila `carrito` ni datos de catálogo. Vaciar es idempotente y responde `200` con el carrito vacío aunque ya lo estuviera.
 
 ## Decisiones de base de datos
 - SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
