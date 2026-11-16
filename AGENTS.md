@@ -82,6 +82,14 @@ pnpm exec prisma generate                      # regenerar cliente
 - No se puede quitar (desactivar) el precio de la lista principal de una presentación activa: el servicio lo prevalida y responde `409` con un mensaje claro; el trigger diferido queda como red de seguridad.
 - Única excepción a "sin borrados físicos": `DELETE /carrito/items/:idDetalle` y `DELETE /carrito` solo borran filas de `carrito_detalle`; nunca la fila `carrito` ni datos de catálogo. Vaciar es idempotente y responde `200` con el carrito vacío aunque ya lo estuviera.
 
+## Carrito
+- `POST /carrito/items` **suma** unidades sobre la línea existente del par (variante, presentación) y valida la cantidad resultante, no solo el delta. `PATCH /carrito/items/:idDetalle` fija una cantidad **absoluta**.
+- El stock se comprueba sin reservarlo: si la cantidad resultante supera el stock, `409`. La verdad final sigue siendo la confirmación del pedido.
+- Topes: 50 líneas por carrito (`409` al crear una línea nueva) y 10 000 unidades por línea (`409`, aplicado en el servicio; los DTO no lo duplican).
+- `GET /carrito` suma al total solo las líneas con `disponible=true`; las líneas con catálogo inválido o stock corto se devuelven marcadas (`disponible`, `stockSuficiente`, `motivo`) y **no se borran** automáticamente.
+- El stock corto con catálogo válido sigue contando al total; solo las líneas inválidas quedan fuera.
+- Carrito creado al registrar un CLIENTE y `ensure` perezoso para usuarios anteriores: la primera escritura hace `INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE` (misma fila que serializa todas las mutaciones).
+
 ## Decisiones de base de datos
 - SKU de variante con formato `P00009-001`, generado por trigger; la app envía `""`.
 - Regla 22: una variante inactiva solo admite movimientos `Ajuste`, `Merma` y `ReversionCancelacion`.
@@ -99,7 +107,9 @@ pnpm exec prisma generate                      # regenerar cliente
 - **Filtro global de excepciones**: mapear errores de Prisma y `P0001` (triggers) a respuestas HTTP consistentes.
 - **DTOs de salida para Swagger**: completar los `@ApiResponse` de todos los endpoints con sus DTOs de salida.
 - **Índices por medición**: añadir índices solo tras medir con `EXPLAIN ANALYZE` (p. ej. `pedido(estado, fecha_creacion)`); no crearlos a ciegas.
-- **Carrito creado al registrarse**: crear la fila de `Carrito` al dar de alta al usuario, en lugar de depender del `upsert` del primer `POST /pedidos`.
+- **Backfill de carritos para usuarios existentes**: script fuera del repo para crear la fila de `Carrito` de los CLIENTE registrados antes de la Fase 6; ejecutarlo primero en `dev2` y solo con OK explícito.
+- **Carritos abandonados**: definir política de retención/limpieza de carritos sin actividad y su job programado (solo se pueden borrar líneas; la fila `carrito` no).
+- **Fallback de imagen de variante**: cuando el producto no tenga imagen principal, usar la imagen de la variante; hoy `GET /carrito` devuelve `null`.
 - **Job de limpieza de refresh tokens expirados**: añadir una tarea programada que borre (o marque) filas de `RefreshToken` con `expiresAt` en el pasado y `revokedAt` no nulo, para evitar crecimiento indefinido de la tabla.
 - **Endpoint de cambio de contraseña**: exponer `POST /auth/password` (autenticado) que verifique la contraseña actual, aplique Argon2 a la nueva y revoque todos los refresh tokens del usuario.
 - **Opciones de marcas**: `GET /admin/marcas/opciones` sin paginar (`idMarca`, `nombre`, solo activas) para selectores del frontend.

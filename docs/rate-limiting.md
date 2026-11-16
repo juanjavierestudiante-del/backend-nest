@@ -1,15 +1,35 @@
-# Rate limiting de `/auth`
+# Rate limiting de `/auth`, `/carrito` y `/pedidos`
 
-## Límites
+## Límites de autenticación
 
 | Endpoint | Límite | Ventana | Definido en |
 | --- | --- | --- | --- |
 | `POST /auth/login` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/refresh` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/register` | 10 | 1 h (`3_600_000`) | `@Throttle` en `auth.controller.ts` |
+
+## Límites del carrito y pedidos
+
+| Endpoint | Límite | Ventana | Definido en |
+| --- | --- | --- | --- |
+| `GET /carrito` | 60 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `GET /carrito/count` | 120 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `POST /carrito/items` | 30 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `PATCH /carrito/items/:idDetalle` | 60 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `DELETE /carrito/items/:idDetalle` | 60 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `DELETE /carrito` | 10 | 60 s (`60_000`) | `@Throttle` en `carrito.controller.ts` |
+| `POST /pedidos` | 20 | 1 h (`3_600_000`) | `@Throttle` en `pedidos.controller.ts` |
+
+## Límite global
+
+| Ámbito | Límite | Ventana | Definido en |
+| --- | --- | --- | --- |
 | (global, resto de rutas) | 100 | 60 s | `ThrottlerModule.forRoot` en `app.module.ts` |
 
-El límite por ruta se aplica además del global, con clave por IP real + handler.
+El límite por ruta se aplica además del global, con clave por IP real + handler: dos rutas
+distintas no comparten bucket aunque usen la misma IP. `DELETE /carrito` es el más restrictivo
+porque vaciar el carrito es una operación poco frecuente y no debe usarse para sondear el
+estado del servidor.
 
 ## IP real detrás de un proxy
 
