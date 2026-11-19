@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { EstadoProducto, TipoAtributo, TipoVisualizacionAtributo } from '@prisma/client';
 import { PaginacionMetaDto } from '../../../common/dto/paginacion.dto.js';
+import { ImagenProductoDto } from '../../imagenes/dto/imagenes.dto.js';
 
 export class CategoriaResumenDto {
   @ApiProperty() idCategoria!: number;
@@ -38,6 +39,8 @@ export class ProductoAdminDto {
   @ApiPropertyOptional({ type: CategoriaResumenDto }) categoria?: CategoriaResumenDto;
   @ApiPropertyOptional({ type: AtributoResumenDto, nullable: true })
   atributoPrincipal?: AtributoResumenDto | null;
+  @ApiProperty({ type: [ImagenProductoDto] })
+  imagenes!: ImagenProductoDto[];
 }
 
 export class ProductoAdminListadoDto {

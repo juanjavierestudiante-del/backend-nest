@@ -1260,6 +1260,7 @@ describe('ProductosService', () => {
         valor: { valor: 'Rojo' },
         listaPrecio: { nombre: 'Principal' },
         marca: null,
+        imagenes: [],
         ...overrides,
       };
     }
@@ -1567,12 +1568,25 @@ describe('ProductosService', () => {
 
       prisma.producto.findUnique.mockResolvedValueOnce({ idProducto: 10 });
       prisma.productoVariante.findMany.mockResolvedValue([
-        filaVariante(),
+        filaVariante({
+          imagenes: [
+            {
+              idImagen: 11,
+              idVariante: 3,
+              url: 'https://res.cloudinary.com/demo/image/upload/rojo.jpg',
+              principal: true,
+              ordenImagen: 1,
+            },
+          ],
+        }),
         filaVariante({ idVariante: 4, valor: { valor: 'Azul' }, sku: 'P00010-002' }),
       ]);
       const resultado = await service.listarVariantes(10);
       expect(resultado).toHaveLength(2);
       expect(resultado[0].valor).toBe('Rojo');
+      expect(resultado[0].imagenes[0].url).toBe(
+        'https://res.cloudinary.com/demo/image/upload/rojo.jpg',
+      );
       expect(resultado[1].sku).toBe('P00010-002');
     });
   });

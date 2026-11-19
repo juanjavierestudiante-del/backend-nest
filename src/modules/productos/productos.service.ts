@@ -33,6 +33,22 @@ import { ProductoAtributoDto } from './dto/producto-atributo.dto.js';
 import { ProductoAdminDto, ProductoAdminListadoDto } from './dto/producto.dto.js';
 import { VarianteAdminDto } from './dto/variante.dto.js';
 
+const IMAGEN_PRODUCTO_ADMIN_SELECT = {
+  idImagen: true,
+  idProducto: true,
+  url: true,
+  principal: true,
+  ordenImagen: true,
+} satisfies Prisma.ImagenProductoSelect;
+
+const IMAGEN_VARIANTE_ADMIN_SELECT = {
+  idImagen: true,
+  idVariante: true,
+  url: true,
+  principal: true,
+  ordenImagen: true,
+} satisfies Prisma.ImagenVarianteSelect;
+
 export const PRODUCTO_ADMIN_SELECT = {
   idProducto: true,
   idCategoria: true,
@@ -67,6 +83,10 @@ export const PRODUCTO_ADMIN_SELECT = {
       tipo: true,
       tipoVisualizacion: true,
     },
+  },
+  imagenes: {
+    select: IMAGEN_PRODUCTO_ADMIN_SELECT,
+    orderBy: [{ principal: 'desc' }, { ordenImagen: 'asc' }, { idImagen: 'asc' }],
   },
 } satisfies Prisma.ProductoSelect;
 
@@ -243,6 +263,10 @@ const VARIANTE_SELECT = {
   valor: { select: { valor: true } },
   listaPrecio: { select: { nombre: true } },
   marca: { select: { nombre: true } },
+  imagenes: {
+    select: IMAGEN_VARIANTE_ADMIN_SELECT,
+    orderBy: [{ principal: 'desc' }, { ordenImagen: 'asc' }, { idImagen: 'asc' }],
+  },
 } satisfies Prisma.ProductoVarianteSelect;
 
 type VarianteRow = Prisma.ProductoVarianteGetPayload<{ select: typeof VARIANTE_SELECT }>;
@@ -261,6 +285,7 @@ export function toVarianteAdminDto(row: VarianteRow): VarianteAdminDto {
     codigoBarras: row.codigoBarras,
     peso: row.peso?.toString() ?? null,
     estado: row.estado,
+    imagenes: row.imagenes,
   };
 }
 

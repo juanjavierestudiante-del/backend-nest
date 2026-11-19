@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { EstadoGenerico } from '@prisma/client';
+import { ImagenVarianteDto } from '../../imagenes/dto/imagenes.dto.js';
 
 export class VarianteAdminDto {
   @ApiProperty() idVariante!: number;
@@ -20,6 +21,7 @@ export class VarianteAdminDto {
   })
   peso!: string | null;
   @ApiProperty({ enum: EstadoGenerico }) estado!: EstadoGenerico;
+  @ApiProperty({ type: [ImagenVarianteDto] }) imagenes!: ImagenVarianteDto[];
 }
 
 export class VarianteRespuestaDto {
