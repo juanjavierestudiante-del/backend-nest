@@ -106,39 +106,65 @@ function setup() {
   return { service, prisma, tx };
 }
 
-const VARIANTE = {
-  idVariante: 20,
-  idProducto: 40,
-  sku: 'P00040-001',
-  idListaPrecio: 50,
-  estado: EstadoGenerico.Activo,
-  listaPrecio: {
-    idListaPrecio: 50,
-    idProducto: 40,
-    nombre: 'Principal',
-    estado: EstadoGenerico.Activo,
-  },
-};
+interface FilaContextoTest {
+  variante_id: number | null;
+  variante_id_producto: number | null;
+  sku: string | null;
+  id_lista_precio: number | null;
+  variante_estado: EstadoGenerico | null;
+  lista_id_producto: number | null;
+  lista_nombre: string | null;
+  lista_estado: EstadoGenerico | null;
+  id_presentacion: number | null;
+  presentacion_id_producto: number | null;
+  presentacion_nombre: string | null;
+  salto: number | null;
+  minimo: number | null;
+  presentacion_estado: EstadoGenerico | null;
+  producto_id: number | null;
+  producto_nombre: string | null;
+  producto_estado: EstadoProducto | null;
+  categoria_id: number | null;
+  categoria_estado: EstadoGenerico | null;
+  precio_unitario: Prisma.Decimal | null;
+  precio_estado: EstadoGenerico | null;
+  stock_actual: number | null;
+  id_detalle: number | null;
+  cantidad_existente: number | null;
+  lineas: number;
+}
 
-const PRESENTACION = {
-  idPresentacion: 30,
-  idProducto: 40,
-  nombre: 'Unidad',
-  salto: 1,
-  minimo: 1,
-  estado: EstadoGenerico.Activo,
-  producto: {
-    idProducto: 40,
-    nombre: 'Globos',
-    estado: EstadoProducto.Activo,
-    categoria: { idCategoria: 70, estado: EstadoGenerico.Activo },
-  },
-};
-
-const PRECIO = {
-  precioUnitario: new Prisma.Decimal('10.0000'),
-  estado: EstadoGenerico.Activo,
-};
+/** Row returned by the single write-context query. */
+function contexto(overrides: Partial<FilaContextoTest> = {}): FilaContextoTest {
+  return {
+    variante_id: 20,
+    variante_id_producto: 40,
+    sku: 'P00040-001',
+    id_lista_precio: 50,
+    variante_estado: EstadoGenerico.Activo,
+    lista_id_producto: 40,
+    lista_nombre: 'Principal',
+    lista_estado: EstadoGenerico.Activo,
+    id_presentacion: 30,
+    presentacion_id_producto: 40,
+    presentacion_nombre: 'Unidad',
+    salto: 1,
+    minimo: 1,
+    presentacion_estado: EstadoGenerico.Activo,
+    producto_id: 40,
+    producto_nombre: 'Globos',
+    producto_estado: EstadoProducto.Activo,
+    categoria_id: 70,
+    categoria_estado: EstadoGenerico.Activo,
+    precio_unitario: new Prisma.Decimal('10.0000'),
+    precio_estado: EstadoGenerico.Activo,
+    stock_actual: 100,
+    id_detalle: null,
+    cantidad_existente: null,
+    lineas: 0,
+    ...overrides,
+  };
+}
 
 describe('CarritoService', () => {
   describe('obtener', () => {
@@ -299,41 +325,24 @@ describe('CarritoService', () => {
     };
 
     function preparar(
-      overrides: {
-        variante?: unknown;
-        presentacion?: unknown;
-        precio?: unknown;
-        stock?: number;
-        existente?: unknown;
-        lineas?: number;
-      } = {},
+      overrides: { contexto?: Partial<FilaContextoTest>; sinContexto?: boolean } = {},
     ) {
       const ctx = setup();
-      ctx.tx.productoVariante.findUnique.mockResolvedValue(
-        overrides.variante === undefined ? VARIANTE : overrides.variante,
-      );
-      ctx.tx.presentacion.findUnique.mockResolvedValue(
-        overrides.presentacion === undefined ? PRESENTACION : overrides.presentacion,
-      );
-      ctx.tx.precioPresentacion.findUnique.mockResolvedValue(
-        overrides.precio === undefined ? PRECIO : overrides.precio,
-      );
-      ctx.tx.inventario.findUnique.mockResolvedValue({ stockActual: overrides.stock ?? 100 });
-      ctx.tx.carritoDetalle.findUnique.mockResolvedValue(
-        overrides.existente === undefined ? null : overrides.existente,
-      );
-      ctx.tx.carritoDetalle.count.mockResolvedValue(overrides.lineas ?? 0);
+      ctx.tx.$queryRaw
+        .mockResolvedValueOnce([{ id_carrito: 1 }])
+        .mockResolvedValueOnce(overrides.sinContexto ? [] : [contexto(overrides.contexto)]);
       jest.spyOn(ctx.service, 'obtener').mockResolvedValue(carritoVacio);
       return ctx;
     }
 
-    it('bloquea el carrito antes de leer y crea la línea nueva', async () => {
+    it('bloquea el carrito antes de leer el contexto y crea la línea nueva', async () => {
       const { service, tx } = preparar();
 
       await service.agregarItem(1, dto);
 
+      // Index 1 of $queryRaw is the write-context read (index 0 is the lock).
       expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.productoVariante.findUnique.mock.invocationCallOrder[0],
+        tx.$queryRaw.mock.invocationCallOrder[1],
       );
       expect(tx.carritoDetalle.create).toHaveBeenCalledWith({
         data: { idCarrito: 1, idVariante: 20, idPresentacion: 30, cantidad: 3 },
@@ -342,7 +351,9 @@ describe('CarritoService', () => {
     });
 
     it('suma sobre la línea existente y valida la cantidad resultante', async () => {
-      const { service, tx } = preparar({ existente: { idDetalle: 10, cantidad: 2 } });
+      const { service, tx } = preparar({
+        contexto: { id_detalle: 10, cantidad_existente: 2 },
+      });
 
       await service.agregarItem(1, dto);
 
@@ -355,8 +366,7 @@ describe('CarritoService', () => {
 
     it('rechaza con 400 una cantidad resultante que rompe el salto', async () => {
       const { service } = preparar({
-        presentacion: { ...PRESENTACION, salto: 2, minimo: 2 },
-        existente: { idDetalle: 10, cantidad: 2 },
+        contexto: { salto: 2, minimo: 2, id_detalle: 10, cantidad_existente: 2 },
       });
 
       await expect(service.agregarItem(1, { ...dto, cantidad: 1 })).rejects.toBeInstanceOf(
@@ -365,36 +375,31 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 404 una variante inexistente', async () => {
-      const { service } = preparar({ variante: null });
+      const { service } = preparar({ sinContexto: true });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('rechaza con 404 una presentación inexistente', async () => {
-      const { service } = preparar({ presentacion: null });
+      const { service } = preparar({ contexto: { id_presentacion: null } });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('rechaza con 409 un producto inactivo', async () => {
-      const { service } = preparar({
-        presentacion: {
-          ...PRESENTACION,
-          producto: { ...PRESENTACION.producto, estado: EstadoProducto.Inactivo },
-        },
-      });
+      const { service } = preparar({ contexto: { producto_estado: EstadoProducto.Inactivo } });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('rechaza con 409 stock insuficiente para la cantidad resultante', async () => {
-      const { service } = preparar({ stock: 2 });
+      const { service } = preparar({ contexto: { stock_actual: 2 } });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('rechaza con 409 el tope de 10000 unidades', async () => {
-      const { service } = preparar({ stock: 20_000 });
+      const { service } = preparar({ contexto: { stock_actual: 20_000 } });
 
       await expect(
         service.agregarItem(1, { ...dto, cantidad: 10_001 }),
@@ -402,7 +407,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 409 el tope de 50 líneas', async () => {
-      const { service } = preparar({ lineas: 50 });
+      const { service } = preparar({ contexto: { lineas: 50 } });
 
       await expect(service.agregarItem(1, dto)).rejects.toBeInstanceOf(ConflictException);
     });
@@ -420,30 +425,16 @@ describe('CarritoService', () => {
     };
 
     function preparar(
-      overrides: {
-        linea?: unknown;
-        variante?: unknown;
-        presentacion?: unknown;
-        precio?: unknown;
-        stock?: number;
-      } = {},
+      overrides: { contexto?: Partial<FilaContextoTest>; sinContexto?: boolean } = {},
     ) {
       const ctx = setup();
-      ctx.tx.carritoDetalle.findFirst.mockResolvedValue(
-        overrides.linea === undefined
-          ? { idDetalle: 10, idVariante: 20, idPresentacion: 30 }
-          : overrides.linea,
-      );
-      ctx.tx.productoVariante.findUnique.mockResolvedValue(
-        overrides.variante === undefined ? VARIANTE : overrides.variante,
-      );
-      ctx.tx.presentacion.findUnique.mockResolvedValue(
-        overrides.presentacion === undefined ? PRESENTACION : overrides.presentacion,
-      );
-      ctx.tx.precioPresentacion.findUnique.mockResolvedValue(
-        overrides.precio === undefined ? PRECIO : overrides.precio,
-      );
-      ctx.tx.inventario.findUnique.mockResolvedValue({ stockActual: overrides.stock ?? 100 });
+      ctx.tx.$queryRaw
+        .mockResolvedValueOnce([{ id_carrito: 1 }])
+        .mockResolvedValueOnce(
+          overrides.sinContexto
+            ? []
+            : [contexto({ id_detalle: 10, cantidad_existente: 3, ...overrides.contexto })],
+        );
       jest.spyOn(ctx.service, 'obtener').mockResolvedValue(carritoVacio);
       return ctx;
     }
@@ -453,8 +444,9 @@ describe('CarritoService', () => {
 
       await service.actualizarCantidad(1, 10, dto);
 
+      // Index 1 of $queryRaw is the write-context read (index 0 is the lock).
       expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.carritoDetalle.findFirst.mock.invocationCallOrder[0],
+        tx.$queryRaw.mock.invocationCallOrder[1],
       );
       expect(tx.carritoDetalle.update).toHaveBeenCalledWith({
         where: { idDetalle: 10 },
@@ -481,7 +473,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 404 una línea que no pertenece al carrito del usuario', async () => {
-      const { service, tx } = preparar({ linea: null });
+      const { service, tx } = preparar({ sinContexto: true });
 
       await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
         NotFoundException,
@@ -490,9 +482,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 400 una cantidad que rompe el salto', async () => {
-      const { service } = preparar({
-        presentacion: { ...PRESENTACION, salto: 2, minimo: 2 },
-      });
+      const { service } = preparar({ contexto: { salto: 2, minimo: 2 } });
 
       await expect(service.actualizarCantidad(1, 10, { cantidad: 3 })).rejects.toBeInstanceOf(
         BadRequestException,
@@ -500,12 +490,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 409 un producto inactivo', async () => {
-      const { service } = preparar({
-        presentacion: {
-          ...PRESENTACION,
-          producto: { ...PRESENTACION.producto, estado: EstadoProducto.Inactivo },
-        },
-      });
+      const { service } = preparar({ contexto: { producto_estado: EstadoProducto.Inactivo } });
 
       await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
         ConflictException,
@@ -513,7 +498,9 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 409 una línea sin precio activo', async () => {
-      const { service } = preparar({ precio: null });
+      const { service } = preparar({
+        contexto: { precio_unitario: null, precio_estado: null },
+      });
 
       await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
         ConflictException,
@@ -521,7 +508,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 409 stock insuficiente para la cantidad nueva', async () => {
-      const { service } = preparar({ stock: 3 });
+      const { service } = preparar({ contexto: { stock_actual: 3 } });
 
       await expect(service.actualizarCantidad(1, 10, dto)).rejects.toBeInstanceOf(
         ConflictException,
@@ -529,7 +516,7 @@ describe('CarritoService', () => {
     });
 
     it('rechaza con 409 el tope de 10000 unidades', async () => {
-      const { service } = preparar({ stock: 20_000 });
+      const { service } = preparar({ contexto: { stock_actual: 20_000 } });
 
       await expect(
         service.actualizarCantidad(1, 10, { cantidad: 10_001 }),

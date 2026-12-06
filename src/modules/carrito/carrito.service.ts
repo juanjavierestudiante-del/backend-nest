@@ -100,6 +100,52 @@ interface ParCatalogo {
   presentacion: PresentacionCatalogo;
 }
 
+/**
+ * Flat row with everything a cart write needs: catalog states, active price,
+ * stock, the existing line (if any) and the cart's line count. One statement
+ * replaces the nested Prisma loads and the four follow-up checks.
+ */
+interface FilaContextoCarrito {
+  variante_id: number | null;
+  variante_id_producto: number | null;
+  sku: string | null;
+  id_lista_precio: number | null;
+  variante_estado: EstadoGenerico | null;
+  lista_id_producto: number | null;
+  lista_nombre: string | null;
+  lista_estado: EstadoGenerico | null;
+  id_presentacion: number | null;
+  presentacion_id_producto: number | null;
+  presentacion_nombre: string | null;
+  salto: number | null;
+  minimo: number | null;
+  presentacion_estado: EstadoGenerico | null;
+  producto_id: number | null;
+  producto_nombre: string | null;
+  producto_estado: EstadoProducto | null;
+  categoria_id: number | null;
+  categoria_estado: EstadoGenerico | null;
+  precio_unitario: Prisma.Decimal | null;
+  precio_estado: EstadoGenerico | null;
+  stock_actual: number | null;
+  id_detalle: number | null;
+  cantidad_existente: number | null;
+  lineas: number;
+}
+
+interface ContextoCarrito {
+  par: ParCatalogo;
+  precio: PrecioCatalogo | null;
+  stockActual: number;
+  existente: { idDetalle: number; cantidad: number } | null;
+  lineas: number;
+}
+
+function requerido<T>(valor: T | null, mensaje: string): T {
+  if (valor === null) throw new Error(`Contexto de carrito incompleto: ${mensaje}.`);
+  return valor;
+}
+
 function cantidadValida(cantidad: number, salto: number, minimo: number): boolean {
   return cantidad > 0 && cantidad % salto === 0 && cantidad >= minimo;
 }
@@ -164,50 +210,28 @@ export class CarritoService {
     await this.prisma.$transaction(async (tx) => {
       const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
 
-      const par = await this.cargarParCatalogo(tx, dto.idVariante, dto.idPresentacion);
+      const contexto = await this.cargarContextoPorPar(
+        tx,
+        idCarrito,
+        dto.idVariante,
+        dto.idPresentacion,
+      );
 
-      const [precio, inventario, existente, lineas] = await Promise.all([
-        tx.precioPresentacion.findUnique({
-          where: {
-            idListaPrecio_idPresentacion: {
-              idListaPrecio: par.variante.idListaPrecio,
-              idPresentacion: par.presentacion.idPresentacion,
-            },
-          },
-          select: { precioUnitario: true, estado: true },
-        }),
-        tx.inventario.findUnique({
-          where: { idVariante: par.variante.idVariante },
-          select: { stockActual: true },
-        }),
-        tx.carritoDetalle.findUnique({
-          where: {
-            idCarrito_idVariante_idPresentacion: {
-              idCarrito,
-              idVariante: dto.idVariante,
-              idPresentacion: dto.idPresentacion,
-            },
-          },
-          select: { idDetalle: true, cantidad: true },
-        }),
-        tx.carritoDetalle.count({ where: { idCarrito } }),
-      ]);
-
-      const cantidadResultante = (existente?.cantidad ?? 0) + dto.cantidad;
+      const cantidadResultante = (contexto.existente?.cantidad ?? 0) + dto.cantidad;
 
       // Shared with crearPedido: same catalog states, price and quantity rules.
-      this.validarLinea(cantidadResultante, par, precio);
-      this.validarStockYTope(cantidadResultante, inventario?.stockActual ?? 0);
+      this.validarLinea(cantidadResultante, contexto.par, contexto.precio);
+      this.validarStockYTope(cantidadResultante, contexto.stockActual);
 
-      if (!existente && lineas >= MAX_LINEAS_CARRITO) {
+      if (!contexto.existente && contexto.lineas >= MAX_LINEAS_CARRITO) {
         throw new ConflictException(
           `El carrito no puede tener más de ${MAX_LINEAS_CARRITO} líneas.`,
         );
       }
 
-      if (existente) {
+      if (contexto.existente) {
         await tx.carritoDetalle.update({
-          where: { idDetalle: existente.idDetalle },
+          where: { idDetalle: contexto.existente.idDetalle },
           data: { cantidad: cantidadResultante },
         });
       } else {
@@ -241,37 +265,13 @@ export class CarritoService {
     await this.prisma.$transaction(async (tx) => {
       const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
 
-      const linea = await tx.carritoDetalle.findFirst({
-        where: { idDetalle, idCarrito },
-        select: { idDetalle: true, idVariante: true, idPresentacion: true },
-      });
-      if (!linea) {
-        throw new NotFoundException('Línea del carrito no encontrada.');
-      }
+      const contexto = await this.cargarContextoPorDetalle(tx, idCarrito, idDetalle);
 
-      const par = await this.cargarParCatalogo(tx, linea.idVariante, linea.idPresentacion);
-
-      const [precio, inventario] = await Promise.all([
-        tx.precioPresentacion.findUnique({
-          where: {
-            idListaPrecio_idPresentacion: {
-              idListaPrecio: par.variante.idListaPrecio,
-              idPresentacion: linea.idPresentacion,
-            },
-          },
-          select: { precioUnitario: true, estado: true },
-        }),
-        tx.inventario.findUnique({
-          where: { idVariante: linea.idVariante },
-          select: { stockActual: true },
-        }),
-      ]);
-
-      this.validarLinea(dto.cantidad, par, precio);
-      this.validarStockYTope(dto.cantidad, inventario?.stockActual ?? 0);
+      this.validarLinea(dto.cantidad, contexto.par, contexto.precio);
+      this.validarStockYTope(dto.cantidad, contexto.stockActual);
 
       await tx.carritoDetalle.update({
-        where: { idDetalle: linea.idDetalle },
+        where: { idDetalle },
         data: { cantidad: dto.cantidad },
       });
     });
@@ -474,62 +474,163 @@ export class CarritoService {
   }
 
   /**
-   * Loads the variant and presentation a cart write needs. Both rows must
-   * exist: the ids come from the client, so a miss is 404.
+   * Loads the whole write context for a (variant, presentation) pair in one
+   * statement. A missing variant is 404; a missing presentation is 404 too.
    */
-  private async cargarParCatalogo(
+  private async cargarContextoPorPar(
     tx: Prisma.TransactionClient,
+    idCarrito: number,
     idVariante: number,
     idPresentacion: number,
-  ): Promise<ParCatalogo> {
-    const [variante, presentacion] = await Promise.all([
-      tx.productoVariante.findUnique({
-        where: { idVariante },
-        select: {
-          idVariante: true,
-          idProducto: true,
-          sku: true,
-          idListaPrecio: true,
-          estado: true,
-          listaPrecio: {
-            select: {
-              idListaPrecio: true,
-              idProducto: true,
-              nombre: true,
-              estado: true,
-            },
+  ): Promise<ContextoCarrito> {
+    const filas = await tx.$queryRaw<FilaContextoCarrito[]>(Prisma.sql`
+      SELECT v.id_variante AS variante_id,
+             v.id_producto AS variante_id_producto,
+             v.sku,
+             v.id_lista_precio,
+             v.estado AS variante_estado,
+             lp.id_producto AS lista_id_producto,
+             lp.nombre AS lista_nombre,
+             lp.estado AS lista_estado,
+             p.id_presentacion,
+             p.id_producto AS presentacion_id_producto,
+             p.nombre AS presentacion_nombre,
+             p.salto,
+             p.minimo,
+             p.estado AS presentacion_estado,
+             prod.id_producto AS producto_id,
+             prod.nombre AS producto_nombre,
+             prod.estado AS producto_estado,
+             cat.id_categoria AS categoria_id,
+             cat.estado AS categoria_estado,
+             pp.precio_unitario,
+             pp.estado AS precio_estado,
+             inv.stock_actual,
+             d.id_detalle,
+             d.cantidad AS cantidad_existente,
+             (SELECT count(*)::int FROM carrito_detalle cd WHERE cd.id_carrito = ${idCarrito}) AS lineas
+        FROM producto_variante v
+        JOIN lista_precio lp ON lp.id_lista_precio = v.id_lista_precio
+        LEFT JOIN presentacion p ON p.id_presentacion = ${idPresentacion}
+        LEFT JOIN producto prod ON prod.id_producto = p.id_producto
+        LEFT JOIN categoria cat ON cat.id_categoria = prod.id_categoria
+        LEFT JOIN precio_presentacion pp
+               ON pp.id_lista_precio = v.id_lista_precio
+              AND pp.id_presentacion = p.id_presentacion
+        LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
+        LEFT JOIN carrito_detalle d
+               ON d.id_carrito = ${idCarrito}
+              AND d.id_variante = v.id_variante
+              AND d.id_presentacion = p.id_presentacion
+       WHERE v.id_variante = ${idVariante}
+    `);
+
+    const fila = filas[0];
+    if (!fila) throw new NotFoundException('Variante no encontrada.');
+    if (fila.id_presentacion === null) throw new NotFoundException('Presentación no encontrada.');
+    return this.mapearContexto(fila);
+  }
+
+  /**
+   * Loads the same context starting from an existing cart line. A line that
+   * does not belong to the caller's cart is reported as 404, exactly like a
+   * missing one.
+   */
+  private async cargarContextoPorDetalle(
+    tx: Prisma.TransactionClient,
+    idCarrito: number,
+    idDetalle: number,
+  ): Promise<ContextoCarrito> {
+    const filas = await tx.$queryRaw<FilaContextoCarrito[]>(Prisma.sql`
+      SELECT v.id_variante AS variante_id,
+             v.id_producto AS variante_id_producto,
+             v.sku,
+             v.id_lista_precio,
+             v.estado AS variante_estado,
+             lp.id_producto AS lista_id_producto,
+             lp.nombre AS lista_nombre,
+             lp.estado AS lista_estado,
+             p.id_presentacion,
+             p.id_producto AS presentacion_id_producto,
+             p.nombre AS presentacion_nombre,
+             p.salto,
+             p.minimo,
+             p.estado AS presentacion_estado,
+             prod.id_producto AS producto_id,
+             prod.nombre AS producto_nombre,
+             prod.estado AS producto_estado,
+             cat.id_categoria AS categoria_id,
+             cat.estado AS categoria_estado,
+             pp.precio_unitario,
+             pp.estado AS precio_estado,
+             inv.stock_actual,
+             d.id_detalle,
+             d.cantidad AS cantidad_existente,
+             (SELECT count(*)::int FROM carrito_detalle cd WHERE cd.id_carrito = ${idCarrito}) AS lineas
+        FROM carrito_detalle d
+        JOIN producto_variante v ON v.id_variante = d.id_variante
+        JOIN presentacion p ON p.id_presentacion = d.id_presentacion
+        JOIN producto prod ON prod.id_producto = p.id_producto
+        JOIN categoria cat ON cat.id_categoria = prod.id_categoria
+        JOIN lista_precio lp ON lp.id_lista_precio = v.id_lista_precio
+        LEFT JOIN precio_presentacion pp
+               ON pp.id_lista_precio = v.id_lista_precio
+              AND pp.id_presentacion = p.id_presentacion
+        LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
+       WHERE d.id_detalle = ${idDetalle}
+         AND d.id_carrito = ${idCarrito}
+    `);
+
+    const fila = filas[0];
+    if (!fila) throw new NotFoundException('Línea del carrito no encontrada.');
+    return this.mapearContexto(fila);
+  }
+
+  private mapearContexto(fila: FilaContextoCarrito): ContextoCarrito {
+    const par: ParCatalogo = {
+      variante: {
+        idVariante: requerido(fila.variante_id, 'variante'),
+        idProducto: requerido(fila.variante_id_producto, 'producto de la variante'),
+        sku: requerido(fila.sku, 'sku'),
+        idListaPrecio: requerido(fila.id_lista_precio, 'lista de la variante'),
+        estado: requerido(fila.variante_estado, 'estado de la variante'),
+        listaPrecio: {
+          idListaPrecio: requerido(fila.id_lista_precio, 'lista'),
+          idProducto: requerido(fila.lista_id_producto, 'producto de la lista'),
+          nombre: requerido(fila.lista_nombre, 'nombre de la lista'),
+          estado: requerido(fila.lista_estado, 'estado de la lista'),
+        },
+      },
+      presentacion: {
+        idPresentacion: requerido(fila.id_presentacion, 'presentación'),
+        idProducto: requerido(fila.presentacion_id_producto, 'producto de la presentación'),
+        nombre: requerido(fila.presentacion_nombre, 'nombre de la presentación'),
+        salto: requerido(fila.salto, 'salto'),
+        minimo: requerido(fila.minimo, 'mínimo'),
+        estado: requerido(fila.presentacion_estado, 'estado de la presentación'),
+        producto: {
+          idProducto: requerido(fila.producto_id, 'producto'),
+          nombre: requerido(fila.producto_nombre, 'nombre del producto'),
+          estado: requerido(fila.producto_estado, 'estado del producto'),
+          categoria: {
+            idCategoria: requerido(fila.categoria_id, 'categoría'),
+            estado: requerido(fila.categoria_estado, 'estado de la categoría'),
           },
         },
-      }),
-      tx.presentacion.findUnique({
-        where: { idPresentacion },
-        select: {
-          idPresentacion: true,
-          idProducto: true,
-          nombre: true,
-          salto: true,
-          minimo: true,
-          estado: true,
-          producto: {
-            select: {
-              idProducto: true,
-              nombre: true,
-              estado: true,
-              categoria: { select: { idCategoria: true, estado: true } },
-            },
-          },
-        },
-      }),
-    ]);
+      },
+    };
 
-    if (!variante) {
-      throw new NotFoundException('Variante no encontrada.');
-    }
-    if (!presentacion) {
-      throw new NotFoundException('Presentación no encontrada.');
-    }
+    const precio =
+      fila.precio_unitario !== null && fila.precio_estado !== null
+        ? { precioUnitario: fila.precio_unitario, estado: fila.precio_estado }
+        : null;
 
-    return { variante, presentacion };
+    const existente =
+      fila.id_detalle !== null && fila.cantidad_existente !== null
+        ? { idDetalle: fila.id_detalle, cantidad: fila.cantidad_existente }
+        : null;
+
+    return { par, precio, stockActual: fila.stock_actual ?? 0, existente, lineas: fila.lineas };
   }
 
   /** Runs the validator shared with crearPedido over a loaded catalog pair. */
