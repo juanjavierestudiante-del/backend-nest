@@ -39,6 +39,54 @@ const CONFIG_SELECT = {
 const MENSAJE_NOMBRE_DUPLICADO = 'Ya existe un punto de entrega con ese nombre.';
 const MENSAJE_RECOJO_REQUERIDO = 'Siempre debe existir al menos un RECOJO_TIENDA activo.';
 
+/**
+ * Row of the public pickup-point listing. The `LEFT JOIN LATERAL` always
+ * returns one row (the count), so the page columns are null only when the page
+ * is empty.
+ */
+interface FilaPuntoPublico {
+  id_punto_entrega: number | null;
+  nombre: string | null;
+  descripcion: string | null;
+  referencia: string | null;
+  estado: EstadoGenerico | null;
+  orden: number | null;
+  tipo: TipoPuntoEntrega | null;
+  fecha_creacion: Date | null;
+  fecha_actualizacion: Date | null;
+  total: number;
+}
+
+function esPuntoDePagina(
+  fila: FilaPuntoPublico,
+): fila is FilaPuntoPublico & {
+  id_punto_entrega: number;
+  nombre: string;
+  estado: EstadoGenerico;
+  orden: number;
+  tipo: TipoPuntoEntrega;
+  fecha_creacion: Date;
+  fecha_actualizacion: Date;
+} {
+  return (
+    fila.id_punto_entrega !== null &&
+    fila.nombre !== null &&
+    fila.estado !== null &&
+    fila.orden !== null &&
+    fila.tipo !== null &&
+    fila.fecha_creacion !== null &&
+    fila.fecha_actualizacion !== null
+  );
+}
+
+/** Returned when the configuration row was never seeded. Read-only fallback. */
+const CONFIGURACION_POR_DEFECTO: ConfiguracionEntregaDto = {
+  id: 1,
+  deliveryHabilitado: true,
+  montoMinimoDelivery: '150',
+  mensajeDelivery: null,
+};
+
 function normalizarTexto(texto: string | null | undefined): string | null {
   if (texto === null || texto === undefined) return null;
   const limpio = texto.trim();
@@ -58,16 +106,54 @@ function mapConfiguracion(dto: Prisma.ConfiguracionEntregaGetPayload<{ select: t
 export class EntregaService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * Public pickup-point listing in a single statement: the page and
+   * `meta.total` travel together, so no `BEGIN`/`COMMIT` and no second COUNT.
+   * The empty page still returns `total`, because the count row survives the
+   * LEFT JOIN LATERAL.
+   */
   async listarPublicos(
     paginacion: PaginacionDto,
     tipo?: TipoPuntoEntrega,
   ): Promise<PuntosEntregaPaginadosDto> {
-    const where: Prisma.PuntoEntregaWhereInput = {
-      estado: EstadoGenerico.Activo,
-      ...(tipo ? { tipo } : {}),
-    };
+    const { page, limit } = paginacion;
+    const filtroTipo = tipo ?? null;
 
-    return this.listarConFiltros(paginacion, where);
+    const filas = await this.prisma.$queryRaw<FilaPuntoPublico[]>(Prisma.sql`
+      WITH filtrados AS (
+        SELECT id_punto_entrega, nombre, descripcion, referencia, estado, orden, tipo,
+               fecha_creacion, fecha_actualizacion
+          FROM punto_entrega
+         WHERE estado = ${EstadoGenerico.Activo}::"EstadoGenerico"
+           AND (${filtroTipo}::"TipoPuntoEntrega" IS NULL
+                OR tipo = ${filtroTipo}::"TipoPuntoEntrega")
+      )
+      SELECT f.id_punto_entrega, f.nombre, f.descripcion, f.referencia, f.estado,
+             f.orden, f.tipo, f.fecha_creacion, f.fecha_actualizacion, t.total
+        FROM (SELECT count(*)::int AS total FROM filtrados) t
+        LEFT JOIN LATERAL (
+          SELECT id_punto_entrega, nombre, descripcion, referencia, estado, orden, tipo,
+                 fecha_creacion, fecha_actualizacion
+            FROM filtrados
+           ORDER BY orden ASC, nombre ASC, id_punto_entrega ASC
+           LIMIT ${limit} OFFSET ${(page - 1) * limit}
+        ) f ON true
+    `);
+
+    return {
+      data: filas.filter(esPuntoDePagina).map((fila) => ({
+        idPuntoEntrega: fila.id_punto_entrega,
+        nombre: fila.nombre,
+        descripcion: fila.descripcion,
+        referencia: fila.referencia,
+        estado: fila.estado,
+        orden: fila.orden,
+        tipo: fila.tipo,
+        fechaCreacion: fila.fecha_creacion,
+        fechaActualizacion: fila.fecha_actualizacion,
+      })),
+      meta: { page, limit, total: filas[0]?.total ?? 0 },
+    };
   }
 
   async listarAdmin(
@@ -184,18 +270,12 @@ export class EntregaService {
   }
 
   async obtenerConfiguracion(): Promise<ConfiguracionEntregaRespuestaDto> {
-    const config = await this.prisma.configuracionEntrega.upsert({
+    // Read-only: the row is seeded by migration. A GET must never write.
+    const config = await this.prisma.configuracionEntrega.findUnique({
       where: { id: 1 },
-      update: {},
-      create: {
-        id: 1,
-        deliveryHabilitado: true,
-        montoMinimoDelivery: 150,
-        mensajeDelivery: null,
-      },
       select: CONFIG_SELECT,
     });
-    return { data: mapConfiguracion(config) };
+    return { data: config ? mapConfiguracion(config) : CONFIGURACION_POR_DEFECTO };
   }
 
   async actualizarConfiguracion(dto: ConfigurarEntregaDto): Promise<ConfiguracionEntregaRespuestaDto> {

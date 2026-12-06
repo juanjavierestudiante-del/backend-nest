@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { EstadoGenerico, TipoPuntoEntrega } from '@prisma/client';
+import { EstadoGenerico, Prisma, TipoPuntoEntrega } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { PuntoEntregaDto } from './dto/punto-entrega.dto.js';
 import { EntregaService } from './entrega.service.js';
@@ -13,6 +13,10 @@ type PrismaMock = {
     create: jest.Mock;
     update: jest.Mock;
   };
+  configuracionEntrega: {
+    findUnique: jest.Mock;
+    upsert: jest.Mock;
+  };
 };
 
 function makePrisma(): PrismaMock {
@@ -24,6 +28,10 @@ function makePrisma(): PrismaMock {
       findFirst: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+    },
+    configuracionEntrega: {
+      findUnique: jest.fn(),
+      upsert: jest.fn(),
     },
   } as PrismaMock;
 
@@ -59,6 +67,128 @@ function recojosActivos(ids: number[]): Array<{ id_punto_entrega: number }> {
 }
 
 describe('EntregaService', () => {
+  describe('listarPublicos', () => {
+    it('returns the page and meta.total from a single statement', async () => {
+      const prisma = makePrisma();
+      prisma.$queryRaw.mockResolvedValue([
+        {
+          id_punto_entrega: 7,
+          nombre: 'Tienda',
+          descripcion: null,
+          referencia: null,
+          estado: EstadoGenerico.Activo,
+          orden: 0,
+          tipo: TipoPuntoEntrega.RECOJO_TIENDA,
+          fecha_creacion: new Date('2026-01-01T00:00:00.000Z'),
+          fecha_actualizacion: new Date('2026-01-02T00:00:00.000Z'),
+          total: 1,
+        },
+      ]);
+
+      const resultado = await makeService(prisma).listarPublicos({ page: 1, limit: 20 });
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(resultado.meta).toEqual({ page: 1, limit: 20, total: 1 });
+      expect(resultado.data).toEqual([
+        {
+          idPuntoEntrega: 7,
+          nombre: 'Tienda',
+          descripcion: null,
+          referencia: null,
+          estado: EstadoGenerico.Activo,
+          orden: 0,
+          tipo: TipoPuntoEntrega.RECOJO_TIENDA,
+          fechaCreacion: new Date('2026-01-01T00:00:00.000Z'),
+          fechaActualizacion: new Date('2026-01-02T00:00:00.000Z'),
+        },
+      ]);
+    });
+
+    it('parameterizes the type filter instead of interpolating it', async () => {
+      const prisma = makePrisma();
+      prisma.$queryRaw.mockResolvedValue([]);
+
+      await makeService(prisma).listarPublicos({ page: 2, limit: 5 }, TipoPuntoEntrega.PUNTO_ENTREGA);
+
+      const sql = prisma.$queryRaw.mock.calls[0][0] as {
+        strings: readonly string[];
+        values: unknown[];
+      };
+      expect(sql.strings.join('')).not.toContain(TipoPuntoEntrega.PUNTO_ENTREGA);
+      expect(sql.values).toEqual([
+        EstadoGenerico.Activo,
+        TipoPuntoEntrega.PUNTO_ENTREGA,
+        TipoPuntoEntrega.PUNTO_ENTREGA,
+        5,
+        5,
+      ]);
+    });
+
+    it('keeps meta.total when the page is empty', async () => {
+      const prisma = makePrisma();
+      prisma.$queryRaw.mockResolvedValue([
+        {
+          id_punto_entrega: null,
+          nombre: null,
+          descripcion: null,
+          referencia: null,
+          estado: null,
+          orden: null,
+          tipo: null,
+          fecha_creacion: null,
+          fecha_actualizacion: null,
+          total: 0,
+        },
+      ]);
+
+      const resultado = await makeService(prisma).listarPublicos({ page: 2, limit: 20 });
+
+      expect(resultado.data).toEqual([]);
+      expect(resultado.meta).toEqual({ page: 2, limit: 20, total: 0 });
+    });
+  });
+
+  describe('obtenerConfiguracion', () => {
+    it('reads the seeded row without writing', async () => {
+      const prisma = makePrisma();
+      prisma.configuracionEntrega.findUnique.mockResolvedValue({
+        id: 1,
+        deliveryHabilitado: false,
+        montoMinimoDelivery: new Prisma.Decimal(450),
+        mensajeDelivery: 'solo zona centro',
+      });
+
+      const resultado = await makeService(prisma).obtenerConfiguracion();
+
+      expect(prisma.configuracionEntrega.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1 } }),
+      );
+      expect(prisma.configuracionEntrega.upsert).not.toHaveBeenCalled();
+      expect(resultado.data).toEqual({
+        id: 1,
+        deliveryHabilitado: false,
+        montoMinimoDelivery: '450',
+        mensajeDelivery: 'solo zona centro',
+      });
+    });
+
+    it('falls back to the defaults without writing when the row is missing', async () => {
+      const prisma = makePrisma();
+      prisma.configuracionEntrega.findUnique.mockResolvedValue(null);
+
+      const resultado = await makeService(prisma).obtenerConfiguracion();
+
+      expect(prisma.configuracionEntrega.upsert).not.toHaveBeenCalled();
+      expect(resultado.data).toEqual({
+        id: 1,
+        deliveryHabilitado: true,
+        montoMinimoDelivery: '150',
+        mensajeDelivery: null,
+      });
+    });
+  });
+
   describe('crear', () => {
     it('rejects a case-insensitive duplicate name with 409', async () => {
       const prisma = makePrisma();
