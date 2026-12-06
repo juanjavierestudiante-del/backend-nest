@@ -117,7 +117,8 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
 
   async function vaciarCarrito(idUsuario: number) {
     const carrito = await prisma.carrito.findUnique({ where: { idUsuario } });
-    if (carrito) await prisma.carritoDetalle.deleteMany({ where: { idCarrito: carrito.idCarrito } });
+    if (carrito)
+      await prisma.carritoDetalle.deleteMany({ where: { idCarrito: carrito.idCarrito } });
   }
 
   async function ponerEnCarrito(
@@ -209,7 +210,10 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
         InventarioService,
         { provide: PrismaService, useValue: prisma },
         // The services read transaction limits from config; the default is fine.
-        { provide: ConfigService, useValue: { get: (_clave: string, porDefecto: unknown) => porDefecto } },
+        {
+          provide: ConfigService,
+          useValue: { get: (_clave: string, porDefecto: unknown) => porDefecto },
+        },
       ],
     }).compile();
     pedidos = moduleRef.get(PedidosService);
@@ -243,7 +247,11 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
       data: { nombre: `Globos ${suf}`, slug: `globos-${suf}` },
     });
     const catBurbuja = await prisma.categoria.create({
-      data: { idCategoriaPadre: raiz.idCategoria, nombre: `Burbuja ${suf}`, slug: `burbuja-${suf}` },
+      data: {
+        idCategoriaPadre: raiz.idCategoria,
+        nombre: `Burbuja ${suf}`,
+        slug: `burbuja-${suf}`,
+      },
     });
     const catFoil = await prisma.categoria.create({
       data: { idCategoriaPadre: raiz.idCategoria, nombre: `Foil ${suf}`, slug: `foil-${suf}` },
@@ -268,14 +276,36 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     });
 
     // ---- Globos burbuja ----
-    const burbuja = await crearProducto(`Globos burbuja ${suf}`, `burbuja-prod-${suf}`, catBurbuja.idCategoria);
+    const burbuja = await crearProducto(
+      `Globos burbuja ${suf}`,
+      `burbuja-prod-${suf}`,
+      catBurbuja.idCategoria,
+    );
     burbujaId = burbuja.idProducto;
     burbujaPrincipalLista = burbuja.idListaPrincipal!;
     burbujaUnidad = (
-      await crearPresentacion(burbujaId, 'Unidad', 1, 1, 1, true, burbujaPrincipalLista, PRECIO_UNIDAD)
+      await crearPresentacion(
+        burbujaId,
+        'Unidad',
+        1,
+        1,
+        1,
+        true,
+        burbujaPrincipalLista,
+        PRECIO_UNIDAD,
+      )
     ).idPresentacion;
     burbujaPaquete = (
-      await crearPresentacion(burbujaId, 'Paquete x100', 100, 100, 100, false, burbujaPrincipalLista, PRECIO_PAQUETE)
+      await crearPresentacion(
+        burbujaId,
+        'Paquete x100',
+        100,
+        100,
+        100,
+        false,
+        burbujaPrincipalLista,
+        PRECIO_PAQUETE,
+      )
     ).idPresentacion;
 
     varBurbujaRojo = await crearVariante(burbujaId, burbujaPrincipalLista, rojo.idValor);
@@ -293,15 +323,37 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
         precioUnitario: '0.25',
       },
     });
-    varBurbujaVerdeMayorista = await crearVariante(burbujaId, mayorista.idListaPrecio, verde.idValor);
+    varBurbujaVerdeMayorista = await crearVariante(
+      burbujaId,
+      mayorista.idListaPrecio,
+      verde.idValor,
+    );
 
     // ---- Globos foil ----
     const foil = await crearProducto(`Globos foil ${suf}`, `foil-prod-${suf}`, catFoil.idCategoria);
     foilProductoId = foil.idProducto;
     foilPrincipalLista = foil.idListaPrincipal!;
-    await crearPresentacion(foil.idProducto, 'Unidad', 1, 1, 1, true, foilPrincipalLista, PRECIO_UNIDAD);
+    await crearPresentacion(
+      foil.idProducto,
+      'Unidad',
+      1,
+      1,
+      1,
+      true,
+      foilPrincipalLista,
+      PRECIO_UNIDAD,
+    );
     foilPaquete = (
-      await crearPresentacion(foil.idProducto, 'Paquete x100', 100, 100, 100, false, foilPrincipalLista, PRECIO_PAQUETE)
+      await crearPresentacion(
+        foil.idProducto,
+        'Paquete x100',
+        100,
+        100,
+        100,
+        false,
+        foilPrincipalLista,
+        PRECIO_PAQUETE,
+      )
     ).idPresentacion;
 
     varFoilAzul = await crearVariante(foil.idProducto, foilPrincipalLista, azul.idValor);
@@ -310,7 +362,10 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
 
     // Activate both products (rule 18: needs an active presentation + price).
     await prisma.producto.update({ where: { idProducto: burbujaId }, data: { estado: 'Activo' } });
-    await prisma.producto.update({ where: { idProducto: foil.idProducto }, data: { estado: 'Activo' } });
+    await prisma.producto.update({
+      where: { idProducto: foil.idProducto },
+      data: { estado: 'Activo' },
+    });
 
     // Initial stock.
     await ingresarStock(varBurbujaRojo.idVariante, 200);
@@ -390,7 +445,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
       /Stock insuficiente/,
     );
 
-    const recargado = await prisma.pedido.findUniqueOrThrow({ where: { idPedido: pedido.idPedido } });
+    const recargado = await prisma.pedido.findUniqueOrThrow({
+      where: { idPedido: pedido.idPedido },
+    });
     expect(recargado.estado).toBe('PENDIENTE');
     expect(await stockDe(varBurbujaAzul.idVariante)).toBe(stockAntes);
     expect(
@@ -413,7 +470,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     ]);
     const stockAntes = await stockDe(varBurbujaRojo.idVariante);
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'prueba' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, {
+      motivo: 'prueba',
+    });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(cancelado.motivoCancelacion).toBe('prueba');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
@@ -427,12 +486,17 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     await pedidos.confirmarPedido(pedido.idPedido, empleadoId);
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes - 3);
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'arrepentido' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, {
+      motivo: 'arrepentido',
+    });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
 
     const reversion = await prisma.movimientoInventario.findMany({
-      where: { idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) }, tipo: 'ReversionCancelacion' },
+      where: {
+        idPedidoDetalle: { in: pedido.items.map((i) => i.idDetalle) },
+        tipo: 'ReversionCancelacion',
+      },
     });
     expect(reversion).toHaveLength(1);
     expect(reversion[0].cantidad).toBe(3);
@@ -448,7 +512,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     expect(entregado.estado).toBe('ENTREGADO');
     expect(entregado.fechaEntrega).not.toBeNull();
 
-    await expect(pedidos.cancelarPedido(pedido.idPedido, empleadoId, {})).rejects.toThrow(/entregado/);
+    await expect(pedidos.cancelarPedido(pedido.idPedido, empleadoId, {})).rejects.toThrow(
+      /entregado/,
+    );
   });
 
   it('rechaza crear un pedido con el carrito vacío', async () => {
@@ -459,7 +525,11 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
   it('rechaza crear un pedido cuando no hay precio para esa lista/color', async () => {
     await vaciarCarrito(clienteId);
     await ponerEnCarrito(clienteId, [
-      { idVariante: varBurbujaVerdeMayorista.idVariante, idPresentacion: burbujaPaquete, cantidad: 100 },
+      {
+        idVariante: varBurbujaVerdeMayorista.idVariante,
+        idPresentacion: burbujaPaquete,
+        cantidad: 100,
+      },
     ]);
     await expect(pedidos.crearPedido(clienteId, datosBase)).rejects.toThrow(/No disponible/);
   });
@@ -508,7 +578,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     });
     expect(inactiva.estado).toBe('Inactivo');
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'variante inactiva' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, {
+      motivo: 'variante inactiva',
+    });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varBurbujaRojo.idVariante)).toBe(stockAntes);
 
@@ -540,7 +612,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     });
     expect(varianteCascada.estado).toBe('Inactivo');
 
-    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'producto inactivo' });
+    const cancelado = await pedidos.cancelarPedido(pedido.idPedido, empleadoId, {
+      motivo: 'producto inactivo',
+    });
     expect(cancelado.estado).toBe('CANCELADO');
     expect(await stockDe(varFoilAzul.idVariante)).toBe(stockAntes);
 
@@ -656,7 +730,9 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
 
     const resultados = await Promise.allSettled([
       conReintento(() => pedidos.confirmarPedido(pedido.idPedido, empleadoId)),
-      conReintento(() => pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'carrera' })),
+      conReintento(() =>
+        pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'carrera' }),
+      ),
     ]);
     expect(resultados.some((r) => r.status === 'fulfilled')).toBe(true);
 
@@ -683,5 +759,38 @@ describeDb('PedidosService — escenarios Globos (integración)', () => {
     }
     expect(await stockEsConsistente(varBurbujaDorado.idVariante)).toBe(true);
   });
-});
 
+  it('variante duplicada en dos presentaciones: descuenta y revierte la suma', async () => {
+    const idVariante = varBurbujaDorado.idVariante;
+    await ingresarStock(idVariante, 1000);
+    const antes = await stockDe(idVariante);
+
+    const pedido = await crearPedidoCon([
+      { idVariante, idPresentacion: burbujaUnidad, cantidad: 2 },
+      { idVariante, idPresentacion: burbujaPaquete, cantidad: 100 },
+    ]);
+    expect(pedido.items).toHaveLength(2);
+
+    const confirmado = await pedidos.confirmarPedido(pedido.idPedido, empleadoId);
+    expect(confirmado.estado).toBe('CONFIRMADO');
+    expect(await stockDe(idVariante)).toBe(antes - 102);
+
+    const movimientos = await prisma.movimientoInventario.findMany({
+      where: {
+        idPedidoDetalle: { in: pedido.items.map((item) => item.idDetalle) },
+        tipo: 'Venta',
+      },
+      orderBy: { idMovimiento: 'asc' },
+      select: { cantidad: true, stockAnterior: true, stockNuevo: true },
+    });
+    expect(movimientos.map((movimiento) => movimiento.cantidad)).toEqual([-2, -100]);
+    expect(movimientos[0].stockAnterior).toBe(antes);
+    expect(movimientos[1].stockAnterior).toBe(movimientos[0].stockNuevo);
+    expect(movimientos[1].stockNuevo).toBe(antes - 102);
+    expect(await stockEsConsistente(idVariante)).toBe(true);
+
+    await pedidos.cancelarPedido(pedido.idPedido, empleadoId, { motivo: 'duplicada' });
+    expect(await stockDe(idVariante)).toBe(antes);
+    expect(await stockEsConsistente(idVariante)).toBe(true);
+  });
+});

@@ -18,10 +18,7 @@ import {
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
 import { asegurarYBloquearCarrito } from '../../common/utils/carrito-lock.util.js';
-import {
-  validarCantidad,
-  validarLineaCarrito,
-} from '../../common/utils/carrito-linea.util.js';
+import { validarCantidad, validarLineaCarrito } from '../../common/utils/carrito-linea.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { calcularTotalLinea } from './dinero.util.js';
 import { CancelarPedidoDto } from './dto/cancelar-pedido.dto.js';
@@ -166,6 +163,24 @@ interface FilaDetalleCreado {
   id_detalle: number;
 }
 
+interface FilaEstadoCatalogo {
+  tipo: 'presentacion' | 'variante' | 'precio';
+  id: number;
+  id_lista_precio: number | null;
+  estado: EstadoGenerico;
+}
+
+interface FilaClaimConfirmacion {
+  estado: EstadoPedido;
+  fecha_confirmacion: Date;
+  fecha_actualizacion: Date;
+}
+
+interface FilaClaimCancelacion {
+  fecha_cancelacion: Date;
+  fecha_actualizacion: Date;
+}
+
 function mapearItem(item: ItemRow): PedidoItemDto {
   return {
     idDetalle: item.idDetalle,
@@ -263,14 +278,60 @@ export class PedidosService {
   private async lockInventario(
     tx: Prisma.TransactionClient,
     idVariantes: number[],
-  ): Promise<void> {
+  ): Promise<Map<number, number>> {
     const ids = [...new Set(idVariantes)].sort((a, b) => a - b);
-    if (ids.length === 0) return;
-    await tx.$queryRaw(Prisma.sql`
-      SELECT id_variante FROM inventario
+    if (ids.length === 0) return new Map();
+    // The lock read also returns the stock, so callers do not re-read it.
+    const filas = await tx.$queryRaw<{ id_variante: number; stock_actual: number }[]>(Prisma.sql`
+      SELECT id_variante, stock_actual FROM inventario
       WHERE id_variante IN (${Prisma.join(ids)})
       ORDER BY id_variante
       FOR UPDATE
+    `);
+    return new Map(filas.map((fila) => [fila.id_variante, fila.stock_actual]));
+  }
+
+  /**
+   * Inserts every inventory movement and applies the final stock per variant
+   * in a single statement. The inventory rows are already locked by the caller,
+   * so the VALUES pairs cannot race.
+   */
+  private async aplicarMovimientosYStock(
+    tx: Prisma.TransactionClient,
+    movimientos: Prisma.MovimientoInventarioCreateManyInput[],
+    stockFinalPor: Map<number, number>,
+  ): Promise<void> {
+    if (movimientos.length === 0) return;
+
+    const valoresMovimientos = movimientos.map(
+      (movimiento) => Prisma.sql`(
+        ${movimiento.idVariante}::int, ${movimiento.idPedidoDetalle ?? null}::int,
+        ${movimiento.idUsuario}::int, ${movimiento.tipo}::"TipoMovimiento",
+        ${movimiento.cantidad}::int, ${movimiento.stockAnterior}::int,
+        ${movimiento.stockNuevo}::int, ${movimiento.motivo ?? null}::text
+      )`,
+    );
+    const valoresStock = [...stockFinalPor].map(
+      ([idVariante, stock]) => Prisma.sql`(${idVariante}::int, ${stock}::int)`,
+    );
+
+    await tx.$executeRaw(Prisma.sql`
+      WITH movimientos AS (
+        INSERT INTO movimiento_inventario (
+          id_variante, id_pedido_detalle, id_usuario, tipo,
+          cantidad, stock_anterior, stock_nuevo, motivo
+        )
+        SELECT v.id_variante, v.id_pedido_detalle, v.id_usuario, v.tipo,
+               v.cantidad, v.stock_anterior, v.stock_nuevo, v.motivo
+          FROM (VALUES ${Prisma.join(valoresMovimientos)}) AS v(
+            id_variante, id_pedido_detalle, id_usuario, tipo,
+            cantidad, stock_anterior, stock_nuevo, motivo
+          )
+      )
+      UPDATE inventario i
+         SET stock_actual = v.stock_nuevo
+        FROM (VALUES ${Prisma.join(valoresStock)}) AS v(id_variante, stock_nuevo)
+       WHERE i.id_variante = v.id_variante
     `);
   }
 
@@ -512,61 +573,73 @@ export class PedidosService {
    */
   async confirmarPedido(idPedido: number, idUsuarioConfirmo: number): Promise<PedidoDto> {
     return this.prisma.$transaction(async (tx) => {
-      const pedido = await tx.pedido.findUnique({
-        where: { idPedido },
-        include: { items: true },
-      });
+      const pedido = await tx.pedido.findUnique({ where: { idPedido } });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
 
-      const claimed = await tx.pedido.updateMany({
-        where: { idPedido, estado: EstadoPedido.PENDIENTE },
-        data: {
-          estado: EstadoPedido.CONFIRMADO,
-          idUsuarioConfirmo,
-          fechaConfirmacion: new Date(),
-        },
-      });
-      if (claimed.count !== 1) {
+      // Conditional claim: only one concurrent confirmation can win. RETURNING
+      // avoids a second read to build the response.
+      const [claimed] = await tx.$queryRaw<FilaClaimConfirmacion[]>(Prisma.sql`
+        UPDATE pedido
+           SET estado = ${EstadoPedido.CONFIRMADO}::"EstadoPedido",
+               id_usuario_confirmo = ${idUsuarioConfirmo},
+               fecha_confirmacion = now()
+         WHERE id_pedido = ${idPedido}
+           AND estado = ${EstadoPedido.PENDIENTE}::"EstadoPedido"
+        RETURNING estado, fecha_confirmacion, fecha_actualizacion
+      `);
+      if (!claimed) {
         throw new ConflictException(
           `El pedido está en estado ${pedido.estado} y no puede confirmarse.`,
         );
       }
-      if (pedido.items.length === 0) {
+
+      const items = await tx.pedidoDetalle.findMany({
+        where: { idPedido },
+        orderBy: { idDetalle: 'asc' },
+      });
+      if (items.length === 0) {
         throw new BadRequestException('El pedido no tiene líneas.');
       }
 
-      const idVariantes = [...new Set(pedido.items.map((linea) => linea.idVariante))];
-      const idPresentaciones = [...new Set(pedido.items.map((linea) => linea.idPresentacion))];
-
-      const [presentaciones, variantes, precios] = await Promise.all([
-        tx.presentacion.findMany({
-          where: { idPresentacion: { in: idPresentaciones } },
-          select: { idPresentacion: true, estado: true },
-        }),
-        tx.productoVariante.findMany({
-          where: { idVariante: { in: idVariantes } },
-          select: { idVariante: true, estado: true },
-        }),
-        tx.precioPresentacion.findMany({
-          where: {
-            OR: pedido.items.map((linea) => ({
-              idListaPrecio: linea.idListaPrecio,
-              idPresentacion: linea.idPresentacion,
-            })),
-          },
-          select: { idListaPrecio: true, idPresentacion: true, estado: true },
-        }),
-      ]);
-      const presentacionPor = new Map(presentaciones.map((p) => [p.idPresentacion, p.estado]));
-      const variantePor = new Map(variantes.map((v) => [v.idVariante, v.estado]));
-      const precioActivo = new Set(
-        precios
-          .filter((p) => p.estado === 'Activo')
-          .map((p) => `${p.idListaPrecio}:${p.idPresentacion}`),
+      const idVariantes = [...new Set(items.map((linea) => linea.idVariante))];
+      const idPresentaciones = [...new Set(items.map((linea) => linea.idPresentacion))];
+      const pares = items.map(
+        (linea) => Prisma.sql`(${linea.idListaPrecio}::int, ${linea.idPresentacion}::int)`,
       );
 
+      // One statement instead of three catalog findMany calls.
+      const estados = await tx.$queryRaw<FilaEstadoCatalogo[]>(Prisma.sql`
+        SELECT 'presentacion'::text AS tipo,
+               p.id_presentacion AS id,
+               NULL::int AS id_lista_precio,
+               p.estado::text AS estado
+          FROM presentacion p
+         WHERE p.id_presentacion IN (${Prisma.join(idPresentaciones)})
+        UNION ALL
+        SELECT 'variante'::text, v.id_variante, NULL::int, v.estado::text
+          FROM producto_variante v
+         WHERE v.id_variante IN (${Prisma.join(idVariantes)})
+        UNION ALL
+        SELECT 'precio'::text, pp.id_presentacion, pp.id_lista_precio, pp.estado::text
+          FROM precio_presentacion pp
+         WHERE (pp.id_lista_precio, pp.id_presentacion) IN (${Prisma.join(pares)})
+      `);
+
+      const presentacionPor = new Map<number, EstadoGenerico>();
+      const variantePor = new Map<number, EstadoGenerico>();
+      const precioActivo = new Set<string>();
+      for (const fila of estados) {
+        if (fila.tipo === 'presentacion') {
+          presentacionPor.set(fila.id, fila.estado);
+        } else if (fila.tipo === 'variante') {
+          variantePor.set(fila.id, fila.estado);
+        } else if (fila.id_lista_precio !== null && fila.estado === EstadoGenerico.Activo) {
+          precioActivo.add(`${fila.id_lista_precio}:${fila.id}`);
+        }
+      }
+
       const grupos = new Map<number, { cantidad: number; lineas: PedidoDetalle[] }>();
-      for (const linea of pedido.items) {
+      for (const linea of items) {
         if (presentacionPor.get(linea.idPresentacion) !== 'Activo') {
           throw new BadRequestException(
             `La presentación ${linea.presentacionNombre} no está activa.`,
@@ -596,12 +669,7 @@ export class PedidosService {
       }
 
       // Lock before reading stock so concurrent confirmations serialize.
-      await this.lockInventario(tx, idVariantes);
-
-      const inventarios = await tx.inventario.findMany({
-        where: { idVariante: { in: idVariantes } },
-      });
-      const inventarioPor = new Map(inventarios.map((i) => [i.idVariante, i.stockActual]));
+      const inventarioPor = await this.lockInventario(tx, idVariantes);
 
       const movimientos: Prisma.MovimientoInventarioCreateManyInput[] = [];
       const stockFinalPor = new Map<number, number>();
@@ -638,17 +706,20 @@ export class PedidosService {
         stockFinalPor.set(idVariante, stock);
       }
 
-      await tx.movimientoInventario.createMany({ data: movimientos });
-      for (const [idVariante, stock] of stockFinalPor) {
-        await tx.inventario.update({ where: { idVariante }, data: { stockActual: stock } });
-      }
+      await this.aplicarMovimientosYStock(tx, movimientos, stockFinalPor);
 
-      const confirmado = await tx.pedido.findUniqueOrThrow({
-        where: { idPedido },
-        select: DETALLE_SELECT,
-      });
       // ADMIN/EMPLEADO see the confirming user.
-      return mapearDetalle(confirmado, false);
+      return mapearDetalle(
+        {
+          ...pedido,
+          estado: claimed.estado,
+          idUsuarioConfirmo,
+          fechaConfirmacion: claimed.fecha_confirmacion,
+          fechaActualizacion: claimed.fecha_actualizacion,
+          items,
+        },
+        false,
+      );
     }, this.txOptions);
   }
 
@@ -672,10 +743,7 @@ export class PedidosService {
     const soloPendiente = opciones.soloPendiente ?? false;
 
     return this.prisma.$transaction(async (tx) => {
-      const pedido = await tx.pedido.findUnique({
-        where: { idPedido },
-        include: { items: true },
-      });
+      const pedido = await tx.pedido.findUnique({ where: { idPedido } });
       if (!pedido) throw new NotFoundException('Pedido no encontrado.');
 
       if (soloPendiente && pedido.idUsuario !== idActor) {
@@ -692,21 +760,30 @@ export class PedidosService {
         }
       }
 
-      const cancelData = {
-        estado: EstadoPedido.CANCELADO,
-        fechaCancelacion: new Date(),
-        motivoCancelacion: dto.motivo ?? null,
-      };
+      const items = await tx.pedidoDetalle.findMany({
+        where: { idPedido },
+        orderBy: { idDetalle: 'asc' },
+      });
+      const motivo = dto.motivo ?? null;
 
       // The conditional transition decides the path: PENDIENTE (no stock to
-      // revert) or, for ADMIN/EMPLEADO only, CONFIRMADO (revert).
-      const desdePendiente = await tx.pedido.updateMany({
-        where: { idPedido, estado: EstadoPedido.PENDIENTE },
-        data: cancelData,
-      });
+      // revert) or, for ADMIN/EMPLEADO only, CONFIRMADO (revert). RETURNING
+      // avoids a second read to build the response.
+      const reclamar = (estado: EstadoPedido) =>
+        tx.$queryRaw<FilaClaimCancelacion[]>(Prisma.sql`
+          UPDATE pedido
+             SET estado = ${EstadoPedido.CANCELADO}::"EstadoPedido",
+                 fecha_cancelacion = now(),
+                 motivo_cancelacion = ${motivo}
+           WHERE id_pedido = ${idPedido}
+             AND estado = ${estado}::"EstadoPedido"
+          RETURNING fecha_cancelacion, fecha_actualizacion
+        `);
 
+      let claim = (await reclamar(EstadoPedido.PENDIENTE))[0];
       let revertirStock = false;
-      if (desdePendiente.count === 0) {
+
+      if (!claim) {
         if (soloPendiente) {
           // The client's order is no longer PENDIENTE; never try the
           // CONFIRMADO path for a client.
@@ -714,27 +791,19 @@ export class PedidosService {
             'Solo puedes cancelar pedidos pendientes; este pedido ya no está pendiente.',
           );
         }
-        const desdeConfirmado = await tx.pedido.updateMany({
-          where: { idPedido, estado: EstadoPedido.CONFIRMADO },
-          data: cancelData,
-        });
-        if (desdeConfirmado.count === 0) {
+        claim = (await reclamar(EstadoPedido.CONFIRMADO))[0];
+        if (!claim) {
           throw new ConflictException('El pedido cambió de estado y ya no puede cancelarse.');
         }
         revertirStock = true;
       }
 
       if (revertirStock) {
-        const idVariantes = [...new Set(pedido.items.map((linea) => linea.idVariante))];
-        await this.lockInventario(tx, idVariantes);
-
-        const inventarios = await tx.inventario.findMany({
-          where: { idVariante: { in: idVariantes } },
-        });
-        const inventarioPor = new Map(inventarios.map((i) => [i.idVariante, i.stockActual]));
+        const idVariantes = [...new Set(items.map((linea) => linea.idVariante))];
+        const inventarioPor = await this.lockInventario(tx, idVariantes);
 
         const grupos = new Map<number, PedidoDetalle[]>();
-        for (const linea of pedido.items) {
+        for (const linea of items) {
           const lista = grupos.get(linea.idVariante) ?? [];
           lista.push(linea);
           grupos.set(linea.idVariante, lista);
@@ -769,17 +838,20 @@ export class PedidosService {
           stockFinalPor.set(idVariante, stock);
         }
 
-        await tx.movimientoInventario.createMany({ data: movimientos });
-        for (const [idVariante, stock] of stockFinalPor) {
-          await tx.inventario.update({ where: { idVariante }, data: { stockActual: stock } });
-        }
+        await this.aplicarMovimientosYStock(tx, movimientos, stockFinalPor);
       }
 
-      const cancelado = await tx.pedido.findUniqueOrThrow({
-        where: { idPedido },
-        select: DETALLE_SELECT,
-      });
-      return mapearDetalle(cancelado, soloPendiente);
+      return mapearDetalle(
+        {
+          ...pedido,
+          estado: EstadoPedido.CANCELADO,
+          fechaCancelacion: claim.fecha_cancelacion,
+          fechaActualizacion: claim.fecha_actualizacion,
+          motivoCancelacion: motivo,
+          items,
+        },
+        soloPendiente,
+      );
     }, this.txOptions);
   }
 
