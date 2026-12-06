@@ -623,7 +623,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
     limpiarConsultas();
     const res = await http.get(`/productos/${productoA.slug}`).expect(200);
     const totalConsultas = reportarConsultas('GET /productos/:slug');
-    expect(totalConsultas).toBe(4);
+    expect(totalConsultas).toBe(1);
 
     const detalle = res.body.data;
     expect(detalle).toMatchObject({
@@ -689,9 +689,9 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       );
 
       // Every variant points to an active list of the same product.
-      expect(detalle.listasPrecio.map((lista: { idListaPrecio: number }) => lista.idListaPrecio)).toContain(
-        variante.idListaPrecio,
-      );
+      expect(
+        detalle.listasPrecio.map((lista: { idListaPrecio: number }) => lista.idListaPrecio),
+      ).toContain(variante.idListaPrecio);
       const lista = await prisma.listaPrecio.findUniqueOrThrow({
         where: { idListaPrecio: variante.idListaPrecio },
         select: { idProducto: true, estado: true },

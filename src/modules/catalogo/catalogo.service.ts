@@ -84,6 +84,26 @@ type FilaListaPrecio = {
   precio_unitario: Prisma.Decimal | string | null;
 };
 
+/** Variant row with its active images nested by the detail JSON aggregate. */
+type FilaVarianteDetalle = FilaVariante & { imagenes: unknown };
+
+type FilaDetalleCompleto = FilaDetalle & {
+  variantes: unknown;
+  listas: unknown;
+};
+
+function normalizarArreglo<T>(valor: unknown): T[] {
+  let filas = valor;
+  if (typeof filas === 'string') {
+    try {
+      filas = JSON.parse(filas);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(filas) ? (filas as T[]) : [];
+}
+
 type GrupoPresentaciones = {
   presentaciones: PresentacionPublicaDto[];
   precioMin: Prisma.Decimal | null;
@@ -182,9 +202,9 @@ function presentacionesDesdeListas(filas: FilaListaPrecio[]): PresentacionPublic
  *
  * Query budget: 2 statements for a non-empty product page (page + prices), 3
  * when the page is empty (the window count has no row to read the total from,
- * so one fallback COUNT runs) and 4 for a product detail (product, variants,
- * lists × presentations × prices, variant images). Product images travel as a
- * JSON aggregate inside the product query; variant images use one `IN` query.
+ * so one fallback COUNT runs) and 1 for a product detail: variants, their
+ * images and the list × presentation × price grid travel as JSON aggregates in
+ * the same statement.
  */
 @Injectable()
 export class CatalogoService {
@@ -216,36 +236,25 @@ export class CatalogoService {
   }
 
   async obtenerPorSlug(slug: string): Promise<ProductoPublicoDetalleDto> {
-    const filas = await this.prisma.$queryRaw<FilaDetalle[]>(this.sqlDetalle(slug));
+    const filas = await this.prisma.$queryRaw<FilaDetalleCompleto[]>(this.sqlDetalle(slug));
     const fila = filas[0];
     if (!fila) throw new NotFoundException('Producto no encontrado.');
 
-    const [filasVariantes, filasListas] = await Promise.all([
-      this.prisma.$queryRaw<FilaVariante[]>(this.sqlVariantes(fila.id_producto)),
-      this.prisma.$queryRaw<FilaListaPrecio[]>(this.sqlListasPrecios(fila.id_producto)),
-    ]);
+    const filasVariantes = normalizarArreglo<FilaVarianteDetalle>(fila.variantes);
+    const filasListas = normalizarArreglo<FilaListaPrecio>(fila.listas);
 
-    const idsVariantes = filasVariantes.map((variante) => variante.id_variante);
-    const filasImagenesVariantes =
-      idsVariantes.length > 0
-        ? await this.prisma.$queryRaw<FilaImagenVariante[]>(
-            this.sqlImagenesVariantes(idsVariantes),
-          )
-        : [];
-
+    // Every variant travels with its active images inside the same statement.
     const imagenesPorVariante = new Map<number, ImagenVariantePublicaDto[]>();
-    for (const filaImagen of filasImagenesVariantes) {
-      let imagenes = imagenesPorVariante.get(filaImagen.id_variante);
-      if (!imagenes) {
-        imagenes = [];
-        imagenesPorVariante.set(filaImagen.id_variante, imagenes);
-      }
-      imagenes.push({
-        idImagen: filaImagen.id_imagen,
-        url: filaImagen.url,
-        principal: filaImagen.principal,
-        orden: filaImagen.orden_imagen,
-      });
+    for (const variante of filasVariantes) {
+      imagenesPorVariante.set(
+        variante.id_variante,
+        normalizarArreglo<FilaImagenVariante>(variante.imagenes).map((filaImagen) => ({
+          idImagen: filaImagen.id_imagen,
+          url: filaImagen.url,
+          principal: filaImagen.principal,
+          orden: filaImagen.orden_imagen,
+        })),
+      );
     }
 
     const listas: ListaPrecioPublicaDto[] = [];
@@ -442,6 +451,11 @@ export class CatalogoService {
     `;
   }
 
+  /**
+   * Detail in a single statement: product, category, product images, active
+   * variants (with their active images) and the active list × presentation ×
+   * price grid. Three separate queries used to fetch the last two blocks.
+   */
   private sqlDetalle(slug: string): Prisma.Sql {
     return Prisma.sql`
       SELECT p.id_producto,
@@ -471,7 +485,79 @@ export class CatalogoService {
                  FROM imagen_producto i
                 WHERE i.id_producto = p.id_producto
                   AND i.estado = 'Activo'
-             ) AS imagenes
+             ) AS imagenes,
+             (
+               SELECT COALESCE(
+                 json_agg(
+                   json_build_object(
+                     'id_variante', v.id_variante,
+                     'sku', v.sku,
+                     'id_lista_precio', v.id_lista_precio,
+                     'id_valor', v.id_valor,
+                     'valor', va.valor,
+                     'visual_value', va.visual_value,
+                     'stock_actual', inv.stock_actual,
+                     'imagenes', (
+                       SELECT COALESCE(
+                         json_agg(
+                           json_build_object(
+                             'id_variante', iv.id_variante,
+                             'id_imagen', iv.id_imagen,
+                             'url', iv.url,
+                             'principal', iv.principal,
+                             'orden_imagen', iv.orden_imagen
+                           )
+                           ORDER BY iv.principal DESC, iv.orden_imagen ASC, iv.id_imagen ASC
+                         ),
+                         '[]'::json
+                       )
+                         FROM imagen_variante iv
+                        WHERE iv.id_variante = v.id_variante
+                          AND iv.estado = 'Activo'
+                     )
+                   )
+                   ORDER BY va.valor ASC NULLS FIRST, v.id_variante ASC
+                 ),
+                 '[]'::json
+               )
+                 FROM producto_variante v
+                 LEFT JOIN valor_atributo va ON va.id_valor = v.id_valor
+                 LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
+                WHERE v.id_producto = p.id_producto
+                  AND v.estado = 'Activo'
+             ) AS variantes,
+             (
+               SELECT COALESCE(
+                 json_agg(
+                   json_build_object(
+                     'id_lista_precio', lp.id_lista_precio,
+                     'lista_nombre', lp.nombre,
+                     'lista_orden', lp.orden,
+                     'id_presentacion', pres.id_presentacion,
+                     'presentacion_nombre', pres.nombre,
+                     'unidades_referencia', pres.unidades_referencia,
+                     'salto', pres.salto,
+                     'minimo', pres.minimo,
+                     'principal', pres.principal,
+                     'presentacion_orden', pres.orden,
+                     'precio_unitario', pp.precio_unitario::text
+                   )
+                   ORDER BY lp.orden ASC, lp.id_lista_precio ASC,
+                            pres.orden ASC, pres.principal DESC, pres.id_presentacion ASC
+                 ),
+                 '[]'::json
+               )
+                 FROM lista_precio lp
+                 CROSS JOIN presentacion pres
+                 LEFT JOIN precio_presentacion pp
+                        ON pp.id_lista_precio = lp.id_lista_precio
+                       AND pp.id_presentacion = pres.id_presentacion
+                       AND pp.estado = 'Activo'
+                WHERE lp.id_producto = p.id_producto
+                  AND lp.estado = 'Activo'
+                  AND pres.id_producto = p.id_producto
+                  AND pres.estado = 'Activo'
+             ) AS listas
         FROM producto p
         INNER JOIN categoria c ON c.id_categoria = p.id_categoria
        WHERE p.slug = ${slug}
@@ -484,78 +570,6 @@ export class CatalogoService {
               AND v.estado = 'Activo'
          )
        LIMIT 1
-    `;
-  }
-
-  private sqlVariantes(idProducto: number): Prisma.Sql {
-    return Prisma.sql`
-      SELECT v.id_variante,
-             v.sku,
-             v.id_lista_precio,
-             v.id_valor,
-             va.valor,
-             va.visual_value,
-             inv.stock_actual
-        FROM producto_variante v
-        LEFT JOIN valor_atributo va ON va.id_valor = v.id_valor
-        LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
-       WHERE v.id_producto IN (${idProducto})
-         AND v.estado = 'Activo'
-       ORDER BY va.valor ASC NULLS FIRST, v.id_variante ASC
-    `;
-  }
-
-  /**
-   * Detail Q4: active images of every active variant in one `IN` query, so the
-   * response never runs a query per variant.
-   */
-  private sqlImagenesVariantes(idsVariantes: number[]): Prisma.Sql {
-    return Prisma.sql`
-      SELECT iv.id_variante,
-             iv.id_imagen,
-             iv.url,
-             iv.principal,
-             iv.orden_imagen
-        FROM imagen_variante iv
-       WHERE iv.id_variante IN (${Prisma.join(idsVariantes)})
-         AND iv.estado = 'Activo'
-       ORDER BY iv.id_variante ASC, iv.principal DESC, iv.orden_imagen ASC,
-                iv.id_imagen ASC
-    `;
-  }
-
-  /**
-   * Detail Q3: every active list is cross-joined with every active
-   * presentation, so each list × presentation pair is preserved. The LEFT JOIN
-   * to `precio_presentacion` keeps the pair when that list has no active price
-   * for the presentation, which is what lets the response return
-   * `disponible: false` instead of dropping the row.
-   */
-  private sqlListasPrecios(idProducto: number): Prisma.Sql {
-    return Prisma.sql`
-      SELECT lp.id_lista_precio,
-             lp.nombre AS lista_nombre,
-             lp.orden AS lista_orden,
-             pres.id_presentacion,
-             pres.nombre AS presentacion_nombre,
-             pres.unidades_referencia,
-             pres.salto,
-             pres.minimo,
-             pres.principal,
-             pres.orden AS presentacion_orden,
-             pp.precio_unitario
-        FROM lista_precio lp
-        CROSS JOIN presentacion pres
-        LEFT JOIN precio_presentacion pp
-               ON pp.id_lista_precio = lp.id_lista_precio
-              AND pp.id_presentacion = pres.id_presentacion
-              AND pp.estado = 'Activo'
-       WHERE lp.id_producto IN (${idProducto})
-         AND lp.estado = 'Activo'
-         AND pres.id_producto IN (${idProducto})
-         AND pres.estado = 'Activo'
-       ORDER BY lp.orden ASC, lp.id_lista_precio ASC,
-                pres.orden ASC, pres.principal DESC, pres.id_presentacion ASC
     `;
   }
 

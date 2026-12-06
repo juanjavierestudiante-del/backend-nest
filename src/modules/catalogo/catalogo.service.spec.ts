@@ -233,16 +233,22 @@ describe('CatalogoService.obtenerPorSlug', () => {
 
   it('maps variants, stock, lists and unavailable prices', async () => {
     const prisma = makePrisma();
-    prisma.$queryRaw
-      .mockResolvedValueOnce([filaDetalle])
-      .mockResolvedValueOnce(filasVariantes)
-      .mockResolvedValueOnce(filasListas)
-      .mockResolvedValueOnce(filasImagenesVariantes);
+    const filaCompleta = {
+      ...filaDetalle,
+      variantes: filasVariantes.map((variante) => ({
+        ...variante,
+        imagenes: filasImagenesVariantes.filter(
+          (imagen) => imagen.id_variante === variante.id_variante,
+        ),
+      })),
+      listas: filasListas,
+    };
+    prisma.$queryRaw.mockResolvedValueOnce([filaCompleta]);
     const service = makeService(prisma);
 
     const producto = await service.obtenerPorSlug('globos-metalizados');
 
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(4);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     expect(producto).toMatchObject({
       idProducto: 10,
       descripcion: 'Descripción larga',
@@ -322,21 +328,24 @@ describe('CatalogoService.obtenerPorSlug', () => {
 
   it('keeps valor null and empty images for a product without principal attribute', async () => {
     const prisma = makePrisma();
-    prisma.$queryRaw
-      .mockResolvedValueOnce([filaDetalle])
-      .mockResolvedValueOnce([
-        {
-          id_variante: 50,
-          sku: 'P00011-001',
-          id_lista_precio: 30,
-          id_valor: null,
-          valor: null,
-          visual_value: null,
-          stock_actual: 0,
-        },
-      ])
-      .mockResolvedValueOnce([filasListas[0]])
-      .mockResolvedValueOnce([]);
+    prisma.$queryRaw.mockResolvedValueOnce([
+      {
+        ...filaDetalle,
+        variantes: [
+          {
+            id_variante: 50,
+            sku: 'P00011-001',
+            id_lista_precio: 30,
+            id_valor: null,
+            valor: null,
+            visual_value: null,
+            stock_actual: 0,
+            imagenes: [],
+          },
+        ],
+        listas: [filasListas[0]],
+      },
+    ]);
     const service = makeService(prisma);
 
     const producto = await service.obtenerPorSlug('globos-metalizados');
@@ -354,17 +363,16 @@ describe('CatalogoService.obtenerPorSlug', () => {
     expect(producto.listasPrecio[0].esPrincipal).toBe(true);
   });
 
-  it('skips the variant-image query when there are no active variants', async () => {
+  it('handles a product without active variants in the same statement', async () => {
     const prisma = makePrisma();
-    prisma.$queryRaw
-      .mockResolvedValueOnce([filaDetalle])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([filasListas[0]]);
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { ...filaDetalle, variantes: [], listas: [filasListas[0]] },
+    ]);
     const service = makeService(prisma);
 
     const producto = await service.obtenerPorSlug('globos-metalizados');
 
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     expect(producto.variantes).toEqual([]);
   });
 
