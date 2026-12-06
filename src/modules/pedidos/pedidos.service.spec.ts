@@ -1,6 +1,13 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EstadoPedido, MetodoEntrega, RolUsuario } from '@prisma/client';
+import {
+  EstadoGenerico,
+  EstadoPedido,
+  EstadoProducto,
+  MetodoEntrega,
+  Prisma,
+  RolUsuario,
+} from '@prisma/client';
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { PedidosService } from './pedidos.service.js';
@@ -139,5 +146,159 @@ describe('PedidosService — lecturas con propiedad', () => {
     await expect(service.obtenerPedido(404, authUser(1, RolUsuario.ADMIN))).rejects.toThrow(
       NotFoundException,
     );
+  });
+});
+
+describe('PedidosService — crearPedido con SQL nativo', () => {
+  const CART_ROW = {
+    id_detalle: 10,
+    cantidad: 2,
+    id_variante: 20,
+    id_presentacion: 30,
+    id_lista_precio: 40,
+    sku: 'P00020-001',
+    variante_estado: EstadoGenerico.Activo,
+    variante_id_producto: 50,
+    lista_id_producto: 50,
+    lista_nombre: 'Principal',
+    lista_estado: EstadoGenerico.Activo,
+    presentacion_id_producto: 50,
+    presentacion_nombre: 'Unidad',
+    salto: 1,
+    minimo: 1,
+    presentacion_estado: EstadoGenerico.Activo,
+    producto_id: 50,
+    producto_nombre: 'Globos',
+    producto_estado: EstadoProducto.Activo,
+    categoria_id: 60,
+    categoria_estado: EstadoGenerico.Activo,
+    atributo_nombre: 'Color',
+    valor_atributo: 'Rojo',
+    precio_unitario: new Prisma.Decimal('10.0000'),
+    precio_estado: EstadoGenerico.Activo,
+  };
+
+  const PEDIDO_CREADO = {
+    id_pedido: 77,
+    estado: EstadoPedido.PENDIENTE,
+    total: new Prisma.Decimal('20.00'),
+    metodo_entrega: MetodoEntrega.DELIVERY,
+    fecha_creacion: new Date('2026-01-01T00:00:00Z'),
+    fecha_actualizacion: new Date('2026-01-01T00:00:00Z'),
+    id_usuario: 7,
+    nombre_contacto: 'Cliente',
+    telefono_contacto: '70000000',
+    direccion_entrega: null,
+    punto_entrega_nombre: null,
+    punto_entrega_referencia: null,
+    delivery_zona: null,
+    delivery_direccion: 'Calle 1',
+    delivery_referencia: null,
+    notas: null,
+    id_usuario_confirmo: null,
+    fecha_confirmacion: null,
+    fecha_entrega: null,
+    fecha_cancelacion: null,
+    motivo_cancelacion: null,
+  };
+
+  function makePrisma() {
+    const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn(),
+      puntoEntrega: { findUnique: jest.fn() },
+      carritoDetalle: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    };
+    return { prisma, tx };
+  }
+
+  function makeService(prisma: ReturnType<typeof makePrisma>['prisma']): PedidosService {
+    return new PedidosService(
+      prisma as unknown as PrismaService,
+      { get: (_clave: string, porDefecto: unknown) => porDefecto } as unknown as ConfigService,
+    );
+  }
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('rechaza con 400 un carrito vacío sin escribir nada', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.$queryRaw.mockResolvedValueOnce([{ id_carrito: 1 }]).mockResolvedValueOnce([]);
+
+    await expect(
+      makeService(prisma).crearPedido(7, {
+        nombreContacto: 'Cliente',
+        telefonoContacto: '70000000',
+        metodoEntrega: MetodoEntrega.DELIVERY,
+        deliveryDireccion: 'Calle 1',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(tx.carritoDetalle.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('carga el carrito en una SQL y escribe pedido y detalle con RETURNING', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.$queryRaw
+      .mockResolvedValueOnce([{ id_carrito: 1 }])
+      .mockResolvedValueOnce([CART_ROW])
+      .mockResolvedValueOnce([PEDIDO_CREADO])
+      .mockResolvedValueOnce([{ id_detalle: 55 }]);
+
+    const resultado = await makeService(prisma).crearPedido(7, {
+      nombreContacto: 'Cliente',
+      telefonoContacto: '70000000',
+      metodoEntrega: MetodoEntrega.DELIVERY,
+      deliveryDireccion: 'Calle 1',
+    });
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(4);
+    expect(tx.carritoDetalle.deleteMany).toHaveBeenCalledWith({ where: { idCarrito: 1 } });
+    expect(tx.puntoEntrega.findUnique).not.toHaveBeenCalled();
+    expect(resultado).toMatchObject({
+      idPedido: 77,
+      estado: EstadoPedido.PENDIENTE,
+      total: '20',
+      metodoEntrega: MetodoEntrega.DELIVERY,
+      idUsuario: 7,
+      idUsuarioConfirmo: null,
+      items: [
+        {
+          idDetalle: 55,
+          idVariante: 20,
+          idPresentacion: 30,
+          cantidad: 2,
+          totalLinea: '20',
+          nombreAtributoPrincipalSnapshot: 'Color',
+          valorAtributoPrincipalSnapshot: 'Rojo',
+        },
+      ],
+    });
+  });
+
+  it('parameterizes the detail snapshots instead of interpolating them', async () => {
+    const { prisma, tx } = makePrisma();
+    tx.$queryRaw
+      .mockResolvedValueOnce([{ id_carrito: 1 }])
+      .mockResolvedValueOnce([CART_ROW])
+      .mockResolvedValueOnce([PEDIDO_CREADO])
+      .mockResolvedValueOnce([{ id_detalle: 55 }]);
+
+    await makeService(prisma).crearPedido(7, {
+      nombreContacto: 'Cliente',
+      telefonoContacto: '70000000',
+      metodoEntrega: MetodoEntrega.DELIVERY,
+      deliveryDireccion: 'Calle 1',
+    });
+
+    const insertDetalle = tx.$queryRaw.mock.calls[3][0] as {
+      strings: readonly string[];
+      values: unknown[];
+    };
+    expect(insertDetalle.strings.join('')).not.toContain('Globos');
+    expect(insertDetalle.values).toContain('Globos');
   });
 });

@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  EstadoGenerico,
   EstadoPedido,
+  EstadoProducto,
   MetodoEntrega,
   Prisma,
   RolUsuario,
@@ -102,6 +104,67 @@ type ItemRow = Prisma.PedidoDetalleGetPayload<{ select: typeof ITEM_SELECT }>;
 type ResumenRow = Prisma.PedidoGetPayload<{ select: typeof RESUMEN_SELECT }>;
 type DetalleRow = Prisma.PedidoGetPayload<{ select: typeof DETALLE_SELECT }>;
 type AdminRow = Prisma.PedidoGetPayload<{ select: typeof ADMIN_SELECT }>;
+
+/**
+ * Flat row with everything `crearPedido` needs: cart line, catalog states,
+ * active price and the snapshots. One statement replaces the nine queries the
+ * nested Prisma include used to issue.
+ */
+interface FilaCarritoPedido {
+  id_detalle: number;
+  cantidad: number;
+  id_variante: number;
+  id_presentacion: number;
+  id_lista_precio: number;
+  sku: string;
+  variante_estado: EstadoGenerico;
+  variante_id_producto: number;
+  lista_id_producto: number;
+  lista_nombre: string;
+  lista_estado: EstadoGenerico;
+  presentacion_id_producto: number;
+  presentacion_nombre: string;
+  salto: number;
+  minimo: number;
+  presentacion_estado: EstadoGenerico;
+  producto_id: number;
+  producto_nombre: string;
+  producto_estado: EstadoProducto;
+  categoria_id: number;
+  categoria_estado: EstadoGenerico;
+  atributo_nombre: string | null;
+  valor_atributo: string | null;
+  precio_unitario: Prisma.Decimal | null;
+  precio_estado: EstadoGenerico | null;
+}
+
+interface FilaPedidoCreado {
+  id_pedido: number;
+  estado: EstadoPedido;
+  total: Prisma.Decimal;
+  metodo_entrega: MetodoEntrega | null;
+  fecha_creacion: Date;
+  fecha_actualizacion: Date;
+  id_usuario: number;
+  nombre_contacto: string;
+  telefono_contacto: string;
+  direccion_entrega: string | null;
+  punto_entrega_nombre: string | null;
+  punto_entrega_referencia: string | null;
+  delivery_zona: string | null;
+  delivery_direccion: string | null;
+  delivery_referencia: string | null;
+  notas: string | null;
+  id_usuario_confirmo: number | null;
+  fecha_confirmacion: Date | null;
+  fecha_entrega: Date | null;
+  fecha_cancelacion: Date | null;
+  motivo_cancelacion: string | null;
+}
+
+interface FilaDetalleCreado {
+  id_detalle: number;
+}
 
 function mapearItem(item: ItemRow): PedidoItemDto {
   return {
@@ -216,26 +279,51 @@ export class PedidosService {
    * (it is discounted on confirmation). Snapshots every price/name/sku so a
    * later catalog change does not alter the order.
    */
-  async crearPedido(idUsuario: number, dto: CrearPedidoDto) {
+  async crearPedido(idUsuario: number, dto: CrearPedidoDto): Promise<PedidoDto> {
     return this.prisma.$transaction(async (tx) => {
       const idCarrito = await asegurarYBloquearCarrito(tx, idUsuario);
 
-      const carrito = await tx.carrito.findUnique({
-        where: { idCarrito },
-        include: {
-          items: {
-            include: {
-              presentacion: {
-                include: {
-                  producto: { include: { atributoPrincipal: true, categoria: true } },
-                },
-              },
-              variante: { include: { listaPrecio: true, valor: true } },
-            },
-          },
-        },
-      });
-      if (!carrito || carrito.items.length === 0) {
+      const filas = await tx.$queryRaw<FilaCarritoPedido[]>(Prisma.sql`
+        SELECT d.id_detalle,
+               d.cantidad,
+               v.id_variante,
+               v.id_producto AS variante_id_producto,
+               v.sku,
+               v.id_lista_precio,
+               v.estado AS variante_estado,
+               lp.id_producto AS lista_id_producto,
+               lp.nombre AS lista_nombre,
+               lp.estado AS lista_estado,
+               p.id_presentacion,
+               p.id_producto AS presentacion_id_producto,
+               p.nombre AS presentacion_nombre,
+               p.salto,
+               p.minimo,
+               p.estado AS presentacion_estado,
+               prod.id_producto AS producto_id,
+               prod.nombre AS producto_nombre,
+               prod.estado AS producto_estado,
+               cat.id_categoria,
+               cat.estado AS categoria_estado,
+               ap.nombre AS atributo_nombre,
+               va.valor AS valor_atributo,
+               pp.precio_unitario,
+               pp.estado AS precio_estado
+          FROM carrito_detalle d
+          JOIN producto_variante v ON v.id_variante = d.id_variante
+          JOIN presentacion p ON p.id_presentacion = d.id_presentacion
+          JOIN producto prod ON prod.id_producto = p.id_producto
+          JOIN categoria cat ON cat.id_categoria = prod.id_categoria
+          JOIN lista_precio lp ON lp.id_lista_precio = v.id_lista_precio
+          LEFT JOIN atributo ap ON ap.id_atributo = prod.id_atributo_principal
+          LEFT JOIN valor_atributo va ON va.id_valor = v.id_valor
+          LEFT JOIN precio_presentacion pp
+                 ON pp.id_lista_precio = v.id_lista_precio
+                AND pp.id_presentacion = p.id_presentacion
+         WHERE d.id_carrito = ${idCarrito}
+         ORDER BY d.id_detalle ASC
+      `);
+      if (filas.length === 0) {
         throw new BadRequestException('El carrito está vacío.');
       }
 
@@ -260,125 +348,159 @@ export class PedidosService {
         throw new BadRequestException('Debes indicar la dirección de delivery.');
       }
 
-      // One query for every (lista, presentacion) pair instead of one per line.
-      const precios = await tx.precioPresentacion.findMany({
-        where: {
-          OR: carrito.items.map((item) => ({
-            idListaPrecio: item.variante.idListaPrecio,
-            idPresentacion: item.presentacion.idPresentacion,
-          })),
-        },
-        select: {
-          idListaPrecio: true,
-          idPresentacion: true,
-          precioUnitario: true,
-          estado: true,
-        },
-      });
-      const precioPor = new Map(
-        precios.map((p) => [`${p.idListaPrecio}:${p.idPresentacion}`, p]),
-      );
-
       const lineas: Omit<Prisma.PedidoDetalleCreateManyInput, 'idPedido'>[] = [];
       let total = new Prisma.Decimal(0);
 
-      for (const item of carrito.items) {
-        const { presentacion, variante } = item;
-        const producto = presentacion.producto;
-
-        const precio = precioPor.get(
-          `${variante.idListaPrecio}:${presentacion.idPresentacion}`,
-        );
+      for (const fila of filas) {
         const precioUnitario = validarLineaCarrito({
-          cantidad: item.cantidad,
+          cantidad: fila.cantidad,
           presentacion: {
-            idPresentacion: presentacion.idPresentacion,
-            idProducto: presentacion.idProducto,
-            nombre: presentacion.nombre,
-            salto: presentacion.salto,
-            minimo: presentacion.minimo,
-            estado: presentacion.estado,
+            idPresentacion: fila.id_presentacion,
+            idProducto: fila.presentacion_id_producto,
+            nombre: fila.presentacion_nombre,
+            salto: fila.salto,
+            minimo: fila.minimo,
+            estado: fila.presentacion_estado,
           },
           variante: {
-            idVariante: variante.idVariante,
-            idProducto: variante.idProducto,
-            sku: variante.sku,
-            idListaPrecio: variante.idListaPrecio,
-            estado: variante.estado,
+            idVariante: fila.id_variante,
+            idProducto: fila.variante_id_producto,
+            sku: fila.sku,
+            idListaPrecio: fila.id_lista_precio,
+            estado: fila.variante_estado,
           },
           producto: {
-            idProducto: producto.idProducto,
-            nombre: producto.nombre,
-            estado: producto.estado,
+            idProducto: fila.producto_id,
+            nombre: fila.producto_nombre,
+            estado: fila.producto_estado,
           },
           categoria: {
-            idCategoria: producto.categoria.idCategoria,
-            estado: producto.categoria.estado,
+            idCategoria: fila.categoria_id,
+            estado: fila.categoria_estado,
           },
           listaPrecio: {
-            idListaPrecio: variante.listaPrecio.idListaPrecio,
-            idProducto: variante.listaPrecio.idProducto,
-            nombre: variante.listaPrecio.nombre,
-            estado: variante.listaPrecio.estado,
+            idListaPrecio: fila.id_lista_precio,
+            idProducto: fila.lista_id_producto,
+            nombre: fila.lista_nombre,
+            estado: fila.lista_estado,
           },
-          precio: precio
-            ? { precioUnitario: precio.precioUnitario, estado: precio.estado }
-            : null,
+          precio:
+            fila.precio_unitario !== null && fila.precio_estado !== null
+              ? { precioUnitario: fila.precio_unitario, estado: fila.precio_estado }
+              : null,
         });
 
-        const totalLinea = calcularTotalLinea(item.cantidad, precioUnitario);
+        const totalLinea = calcularTotalLinea(fila.cantidad, precioUnitario);
         total = total.plus(totalLinea);
 
         lineas.push({
-          idVariante: variante.idVariante,
-          idPresentacion: presentacion.idPresentacion,
-          idListaPrecio: variante.idListaPrecio,
-          cantidad: item.cantidad,
+          idVariante: fila.id_variante,
+          idPresentacion: fila.id_presentacion,
+          idListaPrecio: fila.id_lista_precio,
+          cantidad: fila.cantidad,
           precioUnitario,
           totalLinea,
-          saltoUsado: presentacion.salto,
-          minimoUsado: presentacion.minimo,
-          presentacionNombre: presentacion.nombre,
-          listaPrecioNombre: variante.listaPrecio.nombre,
-          nombreProductoSnapshot: producto.nombre,
-          skuSnapshot: variante.sku,
-          nombreAtributoPrincipalSnapshot: producto.atributoPrincipal?.nombre ?? null,
-          valorAtributoPrincipalSnapshot: variante.valor?.valor ?? null,
+          saltoUsado: fila.salto,
+          minimoUsado: fila.minimo,
+          presentacionNombre: fila.presentacion_nombre,
+          listaPrecioNombre: fila.lista_nombre,
+          nombreProductoSnapshot: fila.producto_nombre,
+          skuSnapshot: fila.sku,
+          nombreAtributoPrincipalSnapshot: fila.atributo_nombre,
+          valorAtributoPrincipalSnapshot: fila.valor_atributo,
         });
       }
 
-      const pedido = await tx.pedido.create({
-        data: {
-          idUsuario,
-          total,
-          nombreContacto: dto.nombreContacto,
-          telefonoContacto: dto.telefonoContacto,
-          direccionEntrega: dto.direccionEntrega ?? null,
-          metodoEntrega: dto.metodoEntrega ?? null,
-          idPuntoEntrega: dto.idPuntoEntrega ?? null,
-          puntoEntregaNombre: puntoNombre,
-          puntoEntregaReferencia: puntoReferencia,
-          deliveryZona: dto.deliveryZona ?? null,
-          deliveryDireccion: dto.deliveryDireccion ?? null,
-          deliveryReferencia: dto.deliveryReferencia ?? null,
-          notas: dto.notas ?? null,
-        },
-      });
+      const [pedido] = await tx.$queryRaw<FilaPedidoCreado[]>(Prisma.sql`
+        INSERT INTO pedido (
+          id_usuario, total, nombre_contacto, telefono_contacto, direccion_entrega,
+          metodo_entrega, id_punto_entrega, punto_entrega_nombre, punto_entrega_referencia,
+          delivery_zona, delivery_direccion, delivery_referencia, notas
+        ) VALUES (
+          ${idUsuario}, ${total}, ${dto.nombreContacto}, ${dto.telefonoContacto},
+          ${dto.direccionEntrega ?? null},
+          ${dto.metodoEntrega ?? null}::"MetodoEntrega", ${dto.idPuntoEntrega ?? null},
+          ${puntoNombre}, ${puntoReferencia},
+          ${dto.deliveryZona ?? null}, ${dto.deliveryDireccion ?? null},
+          ${dto.deliveryReferencia ?? null}, ${dto.notas ?? null}
+        )
+        RETURNING id_pedido, estado, total, metodo_entrega, fecha_creacion, fecha_actualizacion,
+                  id_usuario, nombre_contacto, telefono_contacto, direccion_entrega,
+                  punto_entrega_nombre, punto_entrega_referencia, delivery_zona,
+                  delivery_direccion, delivery_referencia, notas, id_usuario_confirmo,
+                  fecha_confirmacion, fecha_entrega, fecha_cancelacion, motivo_cancelacion
+      `);
+      if (!pedido) throw new Error('No se pudo crear el pedido.');
 
-      await tx.pedidoDetalle.createMany({
-        data: lineas.map((linea) => ({ ...linea, idPedido: pedido.idPedido })),
-      });
+      const valores = lineas.map(
+        (linea) => Prisma.sql`(
+          ${pedido.id_pedido}, ${linea.idVariante}, ${linea.idPresentacion},
+          ${linea.idListaPrecio}, ${linea.cantidad}, ${linea.precioUnitario},
+          ${linea.totalLinea}, ${linea.saltoUsado}, ${linea.minimoUsado},
+          ${linea.presentacionNombre}, ${linea.listaPrecioNombre},
+          ${linea.nombreProductoSnapshot}, ${linea.skuSnapshot},
+          ${linea.nombreAtributoPrincipalSnapshot}, ${linea.valorAtributoPrincipalSnapshot}
+        )`,
+      );
+      const creados = await tx.$queryRaw<FilaDetalleCreado[]>(Prisma.sql`
+        INSERT INTO pedido_detalle (
+          id_pedido, id_variante, id_presentacion, id_lista_precio, cantidad,
+          precio_unitario, total_linea, salto_usado, minimo_usado,
+          presentacion_nombre, lista_precio_nombre, nombre_producto_snapshot, sku_snapshot,
+          nombre_atributo_principal_snapshot, valor_atributo_principal_snapshot
+        ) VALUES ${Prisma.join(valores)}
+        RETURNING id_detalle
+      `);
 
       // The cart is the only place where hard delete is allowed.
-      await tx.carritoDetalle.deleteMany({ where: { idCarrito: carrito.idCarrito } });
+      await tx.carritoDetalle.deleteMany({ where: { idCarrito } });
 
-      const creado = await tx.pedido.findUniqueOrThrow({
-        where: { idPedido: pedido.idPedido },
-        include: { items: true },
-      });
       // The creator is the CLIENTE ownering the cart; hide the (null) confirmer
       // so the shape matches the read endpoints.
-      return mapearDetalle(creado, true);
+      const items: PedidoItemDto[] = creados.map((creado, indice) => {
+        const linea = lineas[indice];
+        return {
+          idDetalle: creado.id_detalle,
+          idVariante: linea.idVariante,
+          idPresentacion: linea.idPresentacion,
+          idListaPrecio: linea.idListaPrecio,
+          cantidad: linea.cantidad,
+          precioUnitario: linea.precioUnitario.toString(),
+          totalLinea: linea.totalLinea.toString(),
+          saltoUsado: linea.saltoUsado,
+          minimoUsado: linea.minimoUsado,
+          presentacionNombre: linea.presentacionNombre,
+          nombreProductoSnapshot: linea.nombreProductoSnapshot,
+          skuSnapshot: linea.skuSnapshot,
+          nombreAtributoPrincipalSnapshot: linea.nombreAtributoPrincipalSnapshot ?? null,
+          valorAtributoPrincipalSnapshot: linea.valorAtributoPrincipalSnapshot ?? null,
+        };
+      });
+
+      return {
+        idPedido: pedido.id_pedido,
+        estado: pedido.estado,
+        total: pedido.total.toString(),
+        metodoEntrega: pedido.metodo_entrega,
+        fechaCreacion: pedido.fecha_creacion,
+        fechaActualizacion: pedido.fecha_actualizacion,
+        items,
+        idUsuario: pedido.id_usuario,
+        nombreContacto: pedido.nombre_contacto,
+        telefonoContacto: pedido.telefono_contacto,
+        direccionEntrega: pedido.direccion_entrega,
+        puntoEntregaNombre: pedido.punto_entrega_nombre,
+        puntoEntregaReferencia: pedido.punto_entrega_referencia,
+        deliveryZona: pedido.delivery_zona,
+        deliveryDireccion: pedido.delivery_direccion,
+        deliveryReferencia: pedido.delivery_referencia,
+        notas: pedido.notas,
+        idUsuarioConfirmo: null,
+        fechaConfirmacion: pedido.fecha_confirmacion,
+        fechaEntrega: pedido.fecha_entrega,
+        fechaCancelacion: pedido.fecha_cancelacion,
+        motivoCancelacion: pedido.motivo_cancelacion,
+      };
     }, this.txOptions);
   }
 
