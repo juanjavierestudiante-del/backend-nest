@@ -1,27 +1,39 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { createHash } from 'node:crypto';
 import {
   EstadoGenerico,
+  EventoAcceso,
   ProveedorAuth,
   RolUsuario,
   type RefreshToken,
   type Usuario,
 } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
+import type { AccessLogService } from '../auditoria/access-log.service.js';
 import { AuthService } from './auth.service.js';
+import type { CaptchaService } from './captcha.service.js';
+import { CuentaBloqueadaException } from './cuenta-bloqueada.exception.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import type { MailService } from './mail.service.js';
 import { PasswordService } from './password.service.js';
+import { PasswordStrengthService } from './password-strength.service.js';
 import { formatRefreshToken, hashRefreshSecret } from './refresh-token.util.js';
 
 type CreateArgs = { data: Record<string, unknown> };
 
 interface PrismaMock {
-  usuario: { findUnique: jest.Mock; create: jest.Mock };
+  usuario: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
   authAccount: { create: jest.Mock };
   carrito: { create: jest.Mock };
   refreshToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
+  passwordResetToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
   $transaction: jest.Mock;
 }
 
@@ -38,6 +50,8 @@ function makeUsuario(overrides: Partial<Usuario> = {}): Usuario {
     estado: EstadoGenerico.Activo,
     emailVerificado: false,
     telefonoVerificado: false,
+    intentosFallidos: 0,
+    bloqueadoHasta: null,
     fechaRegistro: new Date('2026-01-01T00:00:00.000Z'),
     fechaActualizacion: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
@@ -46,15 +60,17 @@ function makeUsuario(overrides: Partial<Usuario> = {}): Usuario {
 
 function makePrismaMock(): PrismaMock {
   const prisma: PrismaMock = {
-    usuario: { findUnique: jest.fn(), create: jest.fn() },
+    usuario: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     authAccount: { create: jest.fn() },
     carrito: { create: jest.fn() },
     refreshToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
+    passwordResetToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation((cb: (tx: PrismaMock) => unknown) => cb(prisma));
   prisma.carrito.create.mockResolvedValue({ idCarrito: 1, idUsuario: 1 });
   prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 100 }));
+  prisma.usuario.update.mockResolvedValue({ intentosFallidos: 1 });
   return prisma;
 }
 
@@ -92,13 +108,20 @@ function setup() {
   const passwords = new PasswordService();
   const jwt = { sign: jest.fn().mockReturnValue('access-token') };
   const config = { get: jest.fn().mockReturnValue(undefined) };
+  const captcha = { verificar: jest.fn().mockResolvedValue(undefined) };
+  const accessLog = { registrar: jest.fn().mockResolvedValue(undefined) };
+  const mail = { enviarRecuperacion: jest.fn().mockResolvedValue(undefined) };
   const service = new AuthService(
     prisma as unknown as PrismaService,
     jwt as unknown as JwtService,
     passwords,
     config as unknown as ConfigService,
+    captcha as unknown as CaptchaService,
+    new PasswordStrengthService(),
+    accessLog as unknown as AccessLogService,
+    mail as unknown as MailService,
   );
-  return { service, prisma, passwords, jwt };
+  return { service, prisma, passwords, jwt, captcha, accessLog, mail };
 }
 
 function registerDto(overrides: Partial<RegisterDto> = {}): RegisterDto {
@@ -252,6 +275,74 @@ describe('AuthService', () => {
       expect(result.usuario).not.toHaveProperty('password');
       expect(JSON.stringify(result.usuario)).not.toContain(hash);
       expect(JSON.stringify(result.usuario)).not.toContain('Password1');
+    });
+
+    it('does not touch the database when the CAPTCHA is rejected', async () => {
+      const { service, prisma, captcha } = setup();
+      captcha.verificar.mockRejectedValue(new BadRequestException('CAPTCHA inválido'));
+
+      await expect(service.login(loginDto)).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.usuario.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('locks the account on the third failed attempt', async () => {
+      const { service, prisma, passwords, accessLog } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ password: '$argon2id$stored', intentosFallidos: 2 }),
+      );
+      jest.spyOn(passwords, 'verify').mockResolvedValue(false);
+      prisma.usuario.update.mockResolvedValueOnce({ intentosFallidos: 3 });
+
+      await expect(service.login(loginDto)).rejects.toBeInstanceOf(CuentaBloqueadaException);
+
+      expect(prisma.usuario.update).toHaveBeenNthCalledWith(1, {
+        where: { id_usuario: 1 },
+        data: { intentosFallidos: { increment: 1 } },
+        select: { intentosFallidos: true },
+      });
+      expect(prisma.usuario.update).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { id_usuario: 1 },
+          data: expect.objectContaining({ intentosFallidos: 0, bloqueadoHasta: expect.any(Date) }),
+        }),
+      );
+      expect(accessLog.registrar).toHaveBeenCalledWith(
+        expect.objectContaining({ evento: EventoAcceso.BLOQUEO }),
+      );
+    });
+
+    it('rejects a login while the lock is still active, without verifying the password', async () => {
+      const { service, prisma, passwords } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({
+          password: '$argon2id$stored',
+          bloqueadoHasta: new Date(Date.now() + 60_000),
+        }),
+      );
+      const verify = jest.spyOn(passwords, 'verify');
+
+      await expect(service.login(loginDto)).rejects.toBeInstanceOf(CuentaBloqueadaException);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('resets the failed-attempt counter after a successful login', async () => {
+      const { service, prisma, passwords } = setup();
+      const hash = await passwords.hash('Password1');
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({
+          password: hash,
+          intentosFallidos: 2,
+          bloqueadoHasta: new Date(Date.now() - 1_000),
+        }),
+      );
+
+      await service.login(loginDto);
+
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { intentosFallidos: 0, bloqueadoHasta: null },
+      });
     });
   });
 
@@ -427,6 +518,95 @@ describe('AuthService', () => {
       const result = await service.refresh(cookieFor(10));
 
       expect(JSON.stringify(result)).not.toContain(stored.tokenHash);
+    });
+  });
+
+  describe('password recovery', () => {
+    it('stores a hashed token and sends the recovery link', async () => {
+      const { service, prisma, mail } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ password: '$argon2id$stored' }),
+      );
+
+      await service.forgotPassword('ana@example.com');
+
+      const enviado = mail.enviarRecuperacion.mock.calls[0][0] as { token: string; to: string };
+      const expectedHash = createHash('sha256').update(enviado.token).digest('hex');
+      expect(enviado.to).toBe('ana@example.com');
+      expect(prisma.passwordResetToken.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          idUsuario: 1,
+          tokenHash: expectedHash,
+          expiresAt: expect.any(Date),
+        }),
+      });
+    });
+
+    it('does not reveal whether the email exists', async () => {
+      const { service, prisma, mail } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(null);
+
+      await expect(service.forgotPassword('nadie@example.com')).resolves.toBeUndefined();
+      expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
+      expect(mail.enviarRecuperacion).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired reset token', async () => {
+      const { service, prisma } = setup();
+      prisma.passwordResetToken.findUnique.mockResolvedValue({
+        idToken: 1,
+        idUsuario: 1,
+        tokenHash: 'hash',
+        expiresAt: new Date(Date.now() - 1_000),
+        usedAt: null,
+        createdAt: new Date(),
+        usuario: makeUsuario(),
+      });
+
+      await expect(
+        service.resetPassword('token-de-prueba-1234567890', 'NuevaPassword1'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('updates the password and revokes every session', async () => {
+      const { service, prisma } = setup();
+      prisma.passwordResetToken.findUnique.mockResolvedValue({
+        idToken: 1,
+        idUsuario: 1,
+        tokenHash: 'hash',
+        expiresAt: new Date(Date.now() + 60_000),
+        usedAt: null,
+        createdAt: new Date(),
+        usuario: makeUsuario(),
+      });
+
+      await service.resetPassword('token-de-prueba-1234567890', 'NuevaPassword1');
+
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: expect.objectContaining({
+          password: expect.stringMatching(/^\$argon2id\$/),
+          intentosFallidos: 0,
+          bloqueadoHasta: null,
+        }),
+      });
+      expect(prisma.passwordResetToken.updateMany).toHaveBeenCalledWith({
+        where: { idUsuario: 1, usedAt: null },
+        data: { usedAt: expect.any(Date) },
+      });
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { idUsuario: 1, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('rejects a weak new password before touching the token', async () => {
+      const { service, prisma } = setup();
+
+      await expect(
+        service.resetPassword('token-de-prueba-1234567890', 'abcdefg1'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.passwordResetToken.findUnique).not.toHaveBeenCalled();
     });
   });
 

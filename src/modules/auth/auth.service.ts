@@ -1,19 +1,32 @@
-import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
   EstadoGenerico,
+  EventoAcceso,
   Prisma,
   ProveedorAuth,
   RolUsuario,
   type RefreshToken,
   type Usuario,
 } from '@prisma/client';
+import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { AccessLogService } from '../auditoria/access-log.service.js';
+import { CaptchaService } from './captcha.service.js';
+import { CuentaBloqueadaException } from './cuenta-bloqueada.exception.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { toUsuarioPublico, UsuarioPublicoDto } from './dto/usuario-publico.dto.js';
+import { MailService } from './mail.service.js';
 import { PasswordService } from './password.service.js';
+import { PasswordStrengthService } from './password-strength.service.js';
 import {
   DEFAULT_REFRESH_TTL_MS,
   durationToMs,
@@ -37,19 +50,34 @@ export interface AuthResult {
   refreshToken: string;
 }
 
+export interface ContextoAuth {
+  ip?: string;
+  userAgent?: string;
+}
+
 const MENSAJE_CREDENCIALES = 'Credenciales inválidas';
 const MENSAJE_DUPLICADO = 'El email o el teléfono ya están registrados';
+const MENSAJE_RESET_INVALIDO = 'El enlace de recuperación no es válido o expiró';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly passwords: PasswordService,
     private readonly config: ConfigService,
+    private readonly captcha: CaptchaService,
+    private readonly strength: PasswordStrengthService,
+    private readonly accessLog: AccessLogService,
+    private readonly mail: MailService,
   ) {}
 
-  async register(dto: RegisterDto): Promise<AuthResult> {
+  async register(dto: RegisterDto, contexto: ContextoAuth = {}): Promise<AuthResult> {
+    await this.captcha.verificar(dto.captchaToken, contexto.ip);
+    this.strength.asegurarAceptable(dto.password);
+
     const email = dto.email;
     const telefono = dto.telefono;
 
@@ -89,6 +117,14 @@ export class AuthService {
         return creado;
       });
 
+      await this.accessLog.registrar({
+        idUsuario: usuario.id_usuario,
+        email: usuario.email,
+        evento: EventoAcceso.INGRESO,
+        ip: contexto.ip,
+        userAgent: contexto.userAgent,
+      });
+
       return {
         usuario: toUsuarioPublico(usuario),
         accessToken: this.issueAccessToken(usuario),
@@ -103,19 +139,46 @@ export class AuthService {
     }
   }
 
-  async login(dto: LoginDto): Promise<AuthResult> {
+  async login(dto: LoginDto, contexto: ContextoAuth = {}): Promise<AuthResult> {
+    await this.captcha.verificar(dto.captchaToken, contexto.ip);
+
     const usuario = await this.prisma.usuario.findUnique({ where: { email: dto.email } });
+
+    if (usuario?.bloqueadoHasta && usuario.bloqueadoHasta.getTime() > Date.now()) {
+      throw new CuentaBloqueadaException(usuario.bloqueadoHasta);
+    }
 
     if (!usuario || !usuario.password) {
       // Equalize timing for unknown emails / Google-only accounts.
       await this.passwords.verify(await this.passwords.getDummyHash(), dto.password);
+      await this.accessLog.registrar({
+        email: dto.email,
+        evento: EventoAcceso.INTENTO_FALLIDO,
+        ip: contexto.ip,
+        userAgent: contexto.userAgent,
+      });
       throw new UnauthorizedException(MENSAJE_CREDENCIALES);
     }
 
     const passwordValido = await this.passwords.verify(usuario.password, dto.password);
     if (!passwordValido || usuario.estado !== EstadoGenerico.Activo) {
-      throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+      await this.registrarFallo(usuario, contexto);
     }
+
+    if (usuario.intentosFallidos > 0 || usuario.bloqueadoHasta !== null) {
+      await this.prisma.usuario.update({
+        where: { id_usuario: usuario.id_usuario },
+        data: { intentosFallidos: 0, bloqueadoHasta: null },
+      });
+    }
+
+    await this.accessLog.registrar({
+      idUsuario: usuario.id_usuario,
+      email: usuario.email,
+      evento: EventoAcceso.INGRESO,
+      ip: contexto.ip,
+      userAgent: contexto.userAgent,
+    });
 
     return {
       usuario: toUsuarioPublico(usuario),
@@ -134,8 +197,9 @@ export class AuthService {
 
   /**
    * Validates and rotates a refresh token. Returns null for any invalid state
-   * (malformed, unknown, wrong secret, expired, revoked, inactive user) so the
-   * controller can answer with a single generic 401 and clear the cookie.
+   * (malformed, unknown, wrong secret, expired, revoked, inactive or locked
+   * user) so the controller can answer with a single generic 401 and clear the
+   * cookie.
    */
   async refresh(cookieValue: string | undefined): Promise<AuthResult | null> {
     const parsed = parseRefreshToken(cookieValue);
@@ -165,7 +229,7 @@ export class AuthService {
   }
 
   /** Idempotent: no-op when the token is missing, forged or already revoked. */
-  async logout(cookieValue: string | undefined): Promise<void> {
+  async logout(cookieValue: string | undefined, contexto: ContextoAuth = {}): Promise<void> {
     const parsed = parseRefreshToken(cookieValue);
     if (!parsed) return;
 
@@ -174,10 +238,138 @@ export class AuthService {
       return;
     }
 
+    const usuario = await this.prisma.usuario.findUnique({
+      where: { id_usuario: stored.idUsuario },
+      select: { email: true },
+    });
+
     await this.prisma.refreshToken.updateMany({
       where: { id: stored.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    await this.accessLog.registrar({
+      idUsuario: stored.idUsuario,
+      email: usuario?.email ?? null,
+      evento: EventoAcceso.SALIDA,
+      ip: contexto.ip,
+      userAgent: contexto.userAgent,
+    });
+  }
+
+  /**
+   * Always resolves, even for unknown emails: the endpoint must not reveal
+   * whether an account exists. If the user exists, a single-use token is
+   * stored hashed and the link is sent by email.
+   */
+  async forgotPassword(email: string): Promise<void> {
+    const usuario = await this.prisma.usuario.findUnique({ where: { email } });
+    if (!usuario || !usuario.password || usuario.estado !== EstadoGenerico.Activo) return;
+
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = hashResetToken(token);
+    const expiresAt = new Date(Date.now() + this.resetTtlMs());
+    const ahora = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.passwordResetToken.updateMany({
+        where: { idUsuario: usuario.id_usuario, usedAt: null },
+        data: { usedAt: ahora },
+      });
+      await tx.passwordResetToken.create({
+        data: {
+          idUsuario: usuario.id_usuario,
+          tokenHash,
+          expiresAt,
+        },
+      });
+    });
+
+    try {
+      await this.mail.enviarRecuperacion({
+        to: usuario.email,
+        nombre: usuario.nombre,
+        token,
+        expiraEnMinutos: this.resetTtlMinutos(),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo enviar el correo de recuperación a ${usuario.email}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  async resetPassword(token: string, password: string): Promise<void> {
+    this.strength.asegurarAceptable(password);
+
+    const registro = await this.prisma.passwordResetToken.findUnique({
+      where: { tokenHash: hashResetToken(token) },
+      include: { usuario: true },
+    });
+
+    if (
+      !registro ||
+      registro.usedAt !== null ||
+      registro.expiresAt.getTime() <= Date.now() ||
+      registro.usuario.estado !== EstadoGenerico.Activo
+    ) {
+      throw new BadRequestException(MENSAJE_RESET_INVALIDO);
+    }
+
+    const passwordHash = await this.passwords.hash(password);
+    const ahora = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.usuario.update({
+        where: { id_usuario: registro.idUsuario },
+        data: {
+          password: passwordHash,
+          intentosFallidos: 0,
+          bloqueadoHasta: null,
+        },
+      });
+      await tx.passwordResetToken.updateMany({
+        where: { idUsuario: registro.idUsuario, usedAt: null },
+        data: { usedAt: ahora },
+      });
+      await tx.refreshToken.updateMany({
+        where: { idUsuario: registro.idUsuario, revokedAt: null },
+        data: { revokedAt: ahora },
+      });
+    });
+  }
+
+  private async registrarFallo(usuario: Usuario, contexto: ContextoAuth): Promise<never> {
+    const actualizado = await this.prisma.usuario.update({
+      where: { id_usuario: usuario.id_usuario },
+      data: { intentosFallidos: { increment: 1 } },
+      select: { intentosFallidos: true },
+    });
+
+    if (actualizado.intentosFallidos >= this.maxIntentos()) {
+      const bloqueadoHasta = new Date(Date.now() + this.bloqueoMs());
+      await this.prisma.usuario.update({
+        where: { id_usuario: usuario.id_usuario },
+        data: { intentosFallidos: 0, bloqueadoHasta },
+      });
+      await this.accessLog.registrar({
+        idUsuario: usuario.id_usuario,
+        email: usuario.email,
+        evento: EventoAcceso.BLOQUEO,
+        ip: contexto.ip,
+        userAgent: contexto.userAgent,
+      });
+      throw new CuentaBloqueadaException(bloqueadoHasta);
+    }
+
+    await this.accessLog.registrar({
+      idUsuario: usuario.id_usuario,
+      email: usuario.email,
+      evento: EventoAcceso.INTENTO_FALLIDO,
+      ip: contexto.ip,
+      userAgent: contexto.userAgent,
+    });
+    throw new UnauthorizedException(MENSAJE_CREDENCIALES);
   }
 
   private rotateRefreshToken(stored: RefreshToken, now: Date): Promise<AuthResult | null> {
@@ -191,9 +383,14 @@ export class AuthService {
 
       // Re-read from the DB: status and role must reflect the current row.
       const usuario = await tx.usuario.findUnique({ where: { id_usuario: stored.idUsuario } });
-      if (!usuario || usuario.estado !== EstadoGenerico.Activo) {
-        // Deactivated or deleted account: revoke every live token of the user so
-        // no sibling refresh survives. Commits with the transaction (no throw).
+      if (
+        !usuario ||
+        usuario.estado !== EstadoGenerico.Activo ||
+        (usuario.bloqueadoHasta !== null && usuario.bloqueadoHasta.getTime() > now.getTime())
+      ) {
+        // Deactivated, deleted or locked account: revoke every live token of
+        // the user so no sibling refresh survives. Commits with the
+        // transaction (no throw).
         await tx.refreshToken.updateMany({
           where: { idUsuario: stored.idUsuario, revokedAt: null },
           data: { revokedAt: now },
@@ -235,6 +432,31 @@ export class AuthService {
     return durationToMs(this.config.get<string>('JWT_REFRESH_EXPIRES_IN'), DEFAULT_REFRESH_TTL_MS);
   }
 
+  private maxIntentos(): number {
+    return this.enteroPositivo(this.config.get<string | number>('LOGIN_MAX_ATTEMPTS'), 3);
+  }
+
+  private bloqueoMs(): number {
+    return this.enteroPositivo(this.config.get<string | number>('LOGIN_LOCK_MINUTES'), 15) * 60_000;
+  }
+
+  private resetTtlMinutos(): number {
+    return this.enteroPositivo(
+      this.config.get<string | number>('PASSWORD_RESET_TTL_MINUTES'),
+      30,
+    );
+  }
+
+  private resetTtlMs(): number {
+    return this.resetTtlMinutos() * 60_000;
+  }
+
+  private enteroPositivo(valor: unknown, porDefecto: number): number {
+    if (valor === undefined || valor === null || valor === '') return porDefecto;
+    const numero = Number(valor);
+    return Number.isFinite(numero) && numero > 0 ? Math.floor(numero) : porDefecto;
+  }
+
   private issueAccessToken(usuario: Usuario): string {
     const payload: AccessTokenPayload = {
       sub: usuario.id_usuario,
@@ -243,6 +465,10 @@ export class AuthService {
     };
     return this.jwt.sign(payload);
   }
+}
+
+function hashResetToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 function isUniqueConstraintError(error: unknown): boolean {

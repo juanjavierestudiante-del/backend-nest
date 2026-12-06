@@ -100,6 +100,49 @@ export class EnvironmentVariables {
   @Min(1)
   AUTH_THROTTLE_LIMIT?: number;
 
+  // Account lockout after N failed logins.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  LOGIN_MAX_ATTEMPTS?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  LOGIN_LOCK_MINUTES?: number;
+
+  // Cloudflare Turnstile. Disabled by default outside production.
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (typeof value === 'boolean') return value;
+    if (value === 'true' || value === '1') return true;
+    if (value === 'false' || value === '0') return false;
+    return value;
+  })
+  @IsBoolean()
+  CAPTCHA_ENABLED?: boolean;
+
+  @IsOptional()
+  @IsString()
+  TURNSTILE_SECRET_KEY?: string;
+
+  // Password reset delivery.
+  @IsOptional()
+  @IsString()
+  RESEND_API_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  MAIL_FROM?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  PASSWORD_RESET_TTL_MINUTES?: number;
+
   @IsOptional()
   @IsString()
   CLOUDINARY_CLOUD_NAME?: string;
@@ -124,6 +167,16 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
   if (validated.COOKIE_SAMESITE === 'none' && validated.COOKIE_SECURE !== true) {
     throw new Error(
       'Invalid environment variables: COOKIE_SAMESITE=none requires COOKIE_SECURE=true',
+    );
+  }
+
+  // Captcha is mandatory in production; in development it is opt-in so the
+  // normal login flow and the e2e tests do not need Cloudflare keys.
+  validated.CAPTCHA_ENABLED =
+    validated.CAPTCHA_ENABLED ?? validated.NODE_ENV === 'production';
+  if (validated.CAPTCHA_ENABLED && !validated.TURNSTILE_SECRET_KEY) {
+    throw new Error(
+      'Invalid environment variables: CAPTCHA_ENABLED=true requires TURNSTILE_SECRET_KEY',
     );
   }
 

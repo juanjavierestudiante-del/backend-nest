@@ -37,4 +37,10 @@ export class RegisterDto {
     message: 'La contraseña debe incluir al menos una letra y un número',
   })
   password!: string;
+
+  @ApiPropertyOptional({ description: 'Token de Cloudflare Turnstile' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  captchaToken?: string;
 }
