@@ -134,6 +134,13 @@ enum TipoPuntoEntrega {
   RECOJO_TIENDA
 }
 
+enum EventoAcceso {
+  INGRESO
+  SALIDA
+  INTENTO_FALLIDO
+  BLOQUEO
+}
+
 // ============================================
 // USUARIO / AUTH
 // ============================================
@@ -149,6 +156,8 @@ model Usuario {
   estado             EstadoGenerico @default(Activo)
   emailVerificado    Boolean        @default(false) @map("email_verificado")
   telefonoVerificado Boolean        @default(false) @map("telefono_verificado")
+  intentosFallidos   Int            @default(0) @map("intentos_fallidos")
+  bloqueadoHasta     DateTime?      @map("bloqueado_hasta")
   fechaRegistro      DateTime       @default(now()) @map("fecha_registro")
   fechaActualizacion DateTime       @default(now()) @updatedAt @map("fecha_actualizacion")
 
@@ -159,6 +168,8 @@ model Usuario {
   pedidosConfirmados    Pedido[]               @relation("PedidoConfirmadoPor")
   productosDesactivados Producto[]             @relation("ProductoDesactivadoPor")
   refreshTokens         RefreshToken[]
+  registrosAcceso       RegistroAcceso[]
+  passwordResetTokens   PasswordResetToken[]
 
   @@map("usuario")
 }
@@ -175,6 +186,38 @@ model AuthAccount {
   @@unique([provider, providerUserId])
   @@index([idUsuario])
   @@map("auth_account")
+}
+
+model RegistroAcceso {
+  idRegistro Int          @id @default(autoincrement()) @map("id_registro")
+  idUsuario  Int?         @map("id_usuario")
+  email      String?      @db.VarChar(150)
+  evento     EventoAcceso
+  ip         String?      @db.VarChar(64)
+  navegador  String?      @db.VarChar(120)
+  userAgent  String?      @db.Text
+  fecha      DateTime     @default(now())
+
+  usuario Usuario? @relation(fields: [idUsuario], references: [id_usuario], onDelete: SetNull)
+
+  @@index([fecha])
+  @@index([idUsuario, fecha])
+  @@map("registro_acceso")
+}
+
+model PasswordResetToken {
+  idToken   Int       @id @default(autoincrement()) @map("id_token")
+  idUsuario Int       @map("id_usuario")
+  tokenHash String    @unique @db.VarChar(64) @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  usuario Usuario @relation(fields: [idUsuario], references: [id_usuario], onDelete: Cascade)
+
+  @@index([idUsuario])
+  @@index([expiresAt])
+  @@map("password_reset_token")
 }
 
 // ============================================
