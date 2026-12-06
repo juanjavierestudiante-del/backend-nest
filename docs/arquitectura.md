@@ -126,8 +126,12 @@ Para evitar condiciones de carrera, doble gasto o actualizaciones perdidas (*los
   - **Access Token**: Se envía mediante la cabecera `Authorization: Bearer <token>`, con tiempo de expiración corto (por defecto 15 minutos).
   - **Refresh Token**: Se transmite exclusivamente a través de una cookie `httpOnly` (`SameSite` y `Secure` según entorno). En la base de datos se almacena **únicamente el hash criptográfico** del token.
   - **Rotación y Detección de Reuso**: En cada llamada a `POST /auth/refresh`, el token actual se invalida y se emite uno nuevo. Si se detecta un intento de uso de un refresh token revocado o ya consumido, se revocan automáticamente todas las sesiones activas del usuario por sospecha de compromiso.
-- **Hasheo de Contraseñas**: Todas las credenciales se procesan con **Argon2id**; jamás se manipulan ni persisten en texto plano.
-- **Protección Throttler**: Los endpoints sensibles a fuerza bruta (`/auth/login`, `/auth/refresh`, `/auth/register`) cuentan con límites independientes configurables vía `AUTH_THROTTLE_LIMIT`.
+- **Hasheo de Contraseñas**: Todas las credenciales se procesan con **Argon2id**; jamás se manipulan ni persisten en texto plano. El registro y el reset exigen una contraseña al menos intermedia (`PasswordStrengthService`).
+- **CAPTCHA**: Login y registro validan un token de **Cloudflare Turnstile** antes de consultar la base. En producción es obligatorio (`CAPTCHA_ENABLED=true`).
+- **Bloqueo por intentos**: Tras `LOGIN_MAX_ATTEMPTS` fallos la cuenta se bloquea `LOGIN_LOCK_MINUTES` minutos y responde `423 Locked` con `retryAfter`. Un login correcto limpia el contador.
+- **Recuperación de contraseña**: `PasswordResetToken` guarda solo el SHA-256 de un token de un solo uso, con vencimiento configurable. Al restablecer se revocan todos los refresh tokens del usuario.
+- **Auditoría de accesos**: `RegistroAcceso` guarda `INGRESO`, `SALIDA`, `INTENTO_FALLIDO` y `BLOQUEO` con usuario, email, IP, navegador, user-agent y fecha. Solo `ADMIN` puede consultarlo en `GET /admin/accesos`.
+- **Protección Throttler**: Los endpoints sensibles a fuerza bruta (`/auth/login`, `/auth/refresh`, `/auth/register`, recuperación) cuentan con límites independientes configurables.
 
 ---
 

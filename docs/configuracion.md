@@ -24,6 +24,13 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 | `COOKIE_SAMESITE` | No | `lax` | Política `SameSite` para la cookie de refresco (`lax`, `strict`, `none`). Regla estricta: `none` requiere obligatoriamente `COOKIE_SECURE=true`. |
 | `TRUST_PROXY` | No | `1` | Número de saltos de proxy inverso de confianza (útil en plataformas como Render o balanceadores). Permite a `ThrottlerGuard` y Express obtener la IP real del cliente desde `X-Forwarded-For`. |
 | `AUTH_THROTTLE_LIMIT` | No | `10` | Límite máximo de peticiones por cliente en una ventana de 15 minutos para `/auth/login` y `/auth/refresh`. Si no se define, usa `10`. |
+| `LOGIN_MAX_ATTEMPTS` | No | `3` | Cantidad de intentos fallidos que bloquean temporalmente la cuenta. Por defecto `3`. |
+| `LOGIN_LOCK_MINUTES` | No | `15` | Minutos que dura el bloqueo de la cuenta. Por defecto `15`. |
+| `CAPTCHA_ENABLED` | No | `false` | Activa la verificación de Cloudflare Turnstile en login y registro. En producción es obligatorio y se activa por defecto. |
+| `TURNSTILE_SECRET_KEY` | Condicional | `0x...` | Secreto de Turnstile. Obligatorio si `CAPTCHA_ENABLED=true`. |
+| `PASSWORD_RESET_TTL_MINUTES` | No | `30` | Vigencia del enlace de recuperación de contraseña. Por defecto `30`. |
+| `RESEND_API_KEY` | No | `re_...` | API key de Resend para enviar el enlace de recuperación. Sin ella, el enlace se escribe en el log solo en desarrollo. |
+| `MAIL_FROM` | No | `Trinity Party <no-reply@tudominio.com>` | Remitente verificado en Resend. |
 | `PRISMA_TX_TIMEOUT_MS` | No | `15000` | Tiempo máximo de espera en milisegundos para una transacción interactiva de Prisma antes de abortar por timeout. Por defecto `15000` (15 segundos). |
 | `PRISMA_TX_MAX_WAIT_MS` | No | `10000` | Tiempo máximo en milisegundos que Prisma esperará para adquirir una conexión del pool para una transacción. Por defecto `10000` (10 segundos). |
 | `PRISMA_LOG_QUERIES` | No | `true` | Habilita el log detallado de consultas SQL de Prisma en stdout. En desarrollo está activo por defecto. *(Nota: se lee directamente en `src/prisma/prisma.service.ts` y no pasa por la validación de `class-validator` en `src/config/env.validation.ts`)*. |

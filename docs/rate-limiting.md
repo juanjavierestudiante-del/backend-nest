@@ -7,6 +7,16 @@
 | `POST /auth/login` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/refresh` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/register` | 10 | 1 h (`3_600_000`) | `@Throttle` en `auth.controller.ts` |
+| `POST /auth/forgot-password` | 5 | 1 h (`3_600_000`) | `@Throttle` en `auth.controller.ts` |
+| `POST /auth/reset-password` | 10 | 1 h (`3_600_000`) | `@Throttle` en `auth.controller.ts` |
+
+## Bloqueo de cuenta
+
+Además del límite por IP, `/auth/login` cuenta los fallos por cuenta. Al llegar a
+`LOGIN_MAX_ATTEMPTS` (3 por defecto), la cuenta queda bloqueada durante
+`LOGIN_LOCK_MINUTES` (15 por defecto) y responde `423 Locked` con `retryAfter`.
+Un login correcto reinicia el contador. El CAPTCHA de Turnstile se valida antes de
+tocar la base de datos y es obligatorio en producción (`CAPTCHA_ENABLED=true`).
 
 ## Límites del carrito y pedidos
 

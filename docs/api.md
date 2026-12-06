@@ -15,11 +15,23 @@ Controlador: `src/modules/auth/auth.controller.ts`
 
 | Método y Ruta | Rol Requerido | Descripción |
 | --- | --- | --- |
-| `POST /auth/register` | Público | Registra una cuenta nueva con rol `CLIENTE`, genera un carrito inicial y emite tokens. |
-| `POST /auth/login` | Público | Autentica con email y contraseña (Argon2); entrega access token y setea cookie de refresh token. |
+| `POST /auth/register` | Público | Registra una cuenta nueva con rol `CLIENTE`, valida la fuerza de la contraseña, genera un carrito inicial y emite tokens. |
+| `POST /auth/login` | Público | Autentica con email, contraseña y token de Turnstile; bloquea la cuenta tras 3 intentos fallidos. Entrega access token y setea cookie de refresh token. |
+| `POST /auth/forgot-password` | Público | Envía un enlace de recuperación si el correo existe. Siempre responde `204` para no revelar cuentas. |
+| `POST /auth/reset-password` | Público | Valida un token de un solo uso y actualiza la contraseña. Revoca los refresh tokens del usuario. |
 | `POST /auth/refresh` | Público | Rota el refresh token recibido vía cookie httpOnly y emite un nuevo access token. |
-| `POST /auth/logout` | Público | Revoca el refresh token activo y limpia la cookie del navegador. |
+| `POST /auth/logout` | Público | Revoca el refresh token activo, registra la salida y limpia la cookie del navegador. |
 | `GET /auth/me` | Autenticado (Cualquier rol) | Retorna los datos básicos y rol del usuario de la sesión actual. |
+
+---
+
+## Módulo: Auditoría de accesos (`/admin/accesos`)
+
+Controlador: `src/modules/auditoria/access-log-admin.controller.ts`
+
+| Método y Ruta | Rol Requerido | Descripción |
+| --- | --- | --- |
+| `GET /admin/accesos` | `ADMIN` | Lista los eventos `INGRESO`, `SALIDA`, `INTENTO_FALLIDO` y `BLOQUEO` con usuario, IP, navegador y fecha. Filtros: `page`, `limit`, `idUsuario`, `evento`, `desde`, `hasta`. |
 
 ---
 
