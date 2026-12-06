@@ -195,7 +195,7 @@ model RegistroAcceso {
   evento     EventoAcceso
   ip         String?      @db.VarChar(64)
   navegador  String?      @db.VarChar(120)
-  userAgent  String?      @db.Text
+  userAgent  String?      @db.Text @map("user_agent")
   fecha      DateTime     @default(now())
 
   usuario Usuario? @relation(fields: [idUsuario], references: [id_usuario], onDelete: SetNull)
