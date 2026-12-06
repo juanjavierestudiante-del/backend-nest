@@ -19,6 +19,7 @@ import { ProductosModule } from './modules/productos/productos.module.js';
 import { CatalogoModule } from './modules/catalogo/catalogo.module.js';
 import { ImagenesModule } from './modules/imagenes/imagenes.module.js';
 import { AuditoriaModule } from './modules/auditoria/auditoria.module.js';
+import { ReportesModule } from './modules/reportes/reportes.module.js';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 
@@ -46,6 +47,7 @@ import { RolesGuard } from './common/guards/roles.guard.js';
     UsersModule,
     AuthModule,
     AuditoriaModule,
+    ReportesModule,
     PedidosModule,
     CarritoModule,
     InventarioModule,
