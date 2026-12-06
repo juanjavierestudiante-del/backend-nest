@@ -12,6 +12,7 @@ function makePrisma() {
       create: jest.fn(),
       update: jest.fn(),
     },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
 }
@@ -21,29 +22,57 @@ function makeService(prisma: ReturnType<typeof makePrisma>) {
 }
 
 describe('MarcasService', () => {
-  it('paginates the public list and filters active brands', async () => {
+  it('lists active brands in a single statement and paginates in SQL', async () => {
     const prisma = makePrisma();
-    prisma.$transaction.mockImplementation((ops: Promise<unknown>[]) => Promise.all(ops));
-    prisma.marca.count.mockResolvedValue(9);
-    prisma.marca.findMany.mockResolvedValue([
-      { idMarca: 1, nombre: 'Acme', estado: EstadoGenerico.Activo },
+    prisma.$queryRaw.mockResolvedValue([
+      { id_marca: 1, nombre: 'Acme', estado: EstadoGenerico.Activo, total: 9 },
     ]);
     const service = makeService(prisma);
 
     const resultado = await service.listarPublicas({ page: 2, limit: 5 });
 
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(prisma.marca.count).toHaveBeenCalledWith({
-      where: { estado: EstadoGenerico.Activo },
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.marca.count).not.toHaveBeenCalled();
+    expect(prisma.marca.findMany).not.toHaveBeenCalled();
+    expect(resultado).toEqual({
+      data: [{ idMarca: 1, nombre: 'Acme', estado: EstadoGenerico.Activo }],
+      meta: { page: 2, limit: 5, total: 9 },
     });
-    expect(prisma.marca.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { estado: EstadoGenerico.Activo },
-        skip: 5,
-        take: 5,
-      }),
-    );
-    expect(resultado.meta).toEqual({ page: 2, limit: 5, total: 9 });
+  });
+
+  it('risks no injection: the filters travel as SQL parameters', async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw.mockResolvedValue([]);
+    const service = makeService(prisma);
+
+    await service.listarPublicas({ page: 3, limit: 10 });
+
+    const sql = prisma.$queryRaw.mock.calls[0][0] as {
+      strings: readonly string[];
+      values: unknown[];
+    };
+    expect(sql.strings.join('')).not.toContain(EstadoGenerico.Activo);
+    expect(sql.values).toEqual([EstadoGenerico.Activo, 10, 20]);
+  });
+
+  it('returns the total even when the page is empty', async () => {
+    const prisma = makePrisma();
+    // LEFT JOIN LATERAL keeps one row with the count and null page columns.
+    prisma.$queryRaw.mockResolvedValue([
+      {
+        id_marca: null,
+        nombre: null,
+        estado: null,
+        total: 0,
+      },
+    ]);
+    const service = makeService(prisma);
+
+    const resultado = await service.listarPublicas({ page: 2, limit: 20 });
+
+    expect(resultado.data).toEqual([]);
+    expect(resultado.meta).toEqual({ page: 2, limit: 20, total: 0 });
   });
 
   it('creates a brand with a trimmed name', async () => {

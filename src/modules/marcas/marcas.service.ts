@@ -13,6 +13,27 @@ const MARCA_SELECT = {
   estado: true,
 } satisfies Prisma.MarcaSelect;
 
+/**
+ * Row of the public listing. The `LEFT JOIN LATERAL` always returns one row
+ * (the count), so the page columns are null only when the page is empty.
+ */
+interface FilaMarcaPublica {
+  id_marca: number | null;
+  nombre: string | null;
+  estado: EstadoGenerico | null;
+  total: number;
+}
+
+function esMarcaDePagina(
+  fila: FilaMarcaPublica,
+): fila is FilaMarcaPublica & {
+  id_marca: number;
+  nombre: string;
+  estado: EstadoGenerico;
+} {
+  return fila.id_marca !== null && fila.nombre !== null && fila.estado !== null;
+}
+
 @Injectable()
 export class MarcasService {
   constructor(private readonly prisma: PrismaService) {}
@@ -37,11 +58,46 @@ export class MarcasService {
   }
 
   listarPublicas(paginacion: PaginacionDto): Promise<MarcasPaginadasDto> {
-    return this.listar(paginacion, EstadoGenerico.Activo);
+    return this.listarActivas(paginacion);
   }
 
   listarAdmin(paginacion: PaginacionDto): Promise<MarcasPaginadasDto> {
     return this.listar(paginacion);
+  }
+
+  /**
+   * Public, active-only listing in a single statement: the windowed page and
+   * `meta.total` travel together, so no `BEGIN`/`COMMIT` and no second COUNT.
+   * The empty page still returns `total`, because the count row survives the
+   * LEFT JOIN LATERAL.
+   */
+  private async listarActivas(paginacion: PaginacionDto): Promise<MarcasPaginadasDto> {
+    const { page, limit } = paginacion;
+
+    const filas = await this.prisma.$queryRaw<FilaMarcaPublica[]>(Prisma.sql`
+      WITH filtrados AS (
+        SELECT id_marca, nombre, estado
+          FROM marca
+         WHERE estado = ${EstadoGenerico.Activo}::"EstadoGenerico"
+      )
+      SELECT f.id_marca, f.nombre, f.estado, t.total
+        FROM (SELECT count(*)::int AS total FROM filtrados) t
+        LEFT JOIN LATERAL (
+          SELECT id_marca, nombre, estado
+            FROM filtrados
+           ORDER BY nombre ASC
+           LIMIT ${limit} OFFSET ${(page - 1) * limit}
+        ) f ON true
+    `);
+
+    return {
+      data: filas.filter(esMarcaDePagina).map((fila) => ({
+        idMarca: fila.id_marca,
+        nombre: fila.nombre,
+        estado: fila.estado,
+      })),
+      meta: { page, limit, total: filas[0]?.total ?? 0 },
+    };
   }
 
   async crear(dto: CrearMarcaDto): Promise<MarcaDto> {
