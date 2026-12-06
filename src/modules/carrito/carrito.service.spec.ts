@@ -35,6 +35,8 @@ interface FilaTest {
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
+  imagen_principal_id: number | null;
+  imagen_principal_url: string | null;
 }
 
 const FECHA = new Date('2026-01-01T00:00:00.000Z');
@@ -72,6 +74,8 @@ function fila(overrides: Partial<FilaTest> = {}): FilaTest {
     precio_unitario: new Prisma.Decimal('10.0000'),
     precio_estado: EstadoGenerico.Activo,
     stock_actual: 10,
+    imagen_principal_id: 1,
+    imagen_principal_url: 'https://img/1.png',
     ...overrides,
   };
 }
@@ -157,12 +161,11 @@ describe('CarritoService', () => {
 
     it('devuelve las líneas válidas con precio, total y stock', async () => {
       const { service, prisma } = setup();
-      prisma.$queryRaw
-        .mockResolvedValueOnce([fila()])
-        .mockResolvedValueOnce([{ id_producto: 40, id_imagen: 1, url: 'https://img/1.png' }]);
+      prisma.$queryRaw.mockResolvedValueOnce([fila()]);
 
       const carrito = await service.obtener(1);
 
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(carrito.idCarrito).toBe(1);
       expect(carrito.lineas).toBe(1);
       expect(carrito.unidades).toBe(3);
@@ -192,25 +195,22 @@ describe('CarritoService', () => {
 
     it('marca las líneas inválidas y no las suma al total', async () => {
       const { service, prisma } = setup();
-      prisma.$queryRaw
-        .mockResolvedValueOnce([
-          fila(),
-          fila({
-            id_detalle: 11,
-            id_variante: 21,
-            id_presentacion: 31,
-            id_producto: 41,
-            variante_id_producto: 41,
-            presentacion_id_producto: 41,
-            lista_id_producto: 41,
-            producto_estado: EstadoProducto.Inactivo,
-            cantidad: 1,
-          }),
-        ])
-        .mockResolvedValueOnce([
-          { id_producto: 40, id_imagen: 1, url: 'https://img/1.png' },
-          { id_producto: 41, id_imagen: 2, url: 'https://img/2.png' },
-        ]);
+      prisma.$queryRaw.mockResolvedValueOnce([
+        fila(),
+        fila({
+          id_detalle: 11,
+          id_variante: 21,
+          id_presentacion: 31,
+          id_producto: 41,
+          variante_id_producto: 41,
+          presentacion_id_producto: 41,
+          lista_id_producto: 41,
+          producto_estado: EstadoProducto.Inactivo,
+          cantidad: 1,
+          imagen_principal_id: 2,
+          imagen_principal_url: 'https://img/2.png',
+        }),
+      ]);
 
       const carrito = await service.obtener(1);
 
@@ -227,9 +227,7 @@ describe('CarritoService', () => {
 
     it('mantiene disponible=true pero stockSuficiente=false sin stock', async () => {
       const { service, prisma } = setup();
-      prisma.$queryRaw
-        .mockResolvedValueOnce([fila({ stock_actual: 1 })])
-        .mockResolvedValueOnce([]);
+      prisma.$queryRaw.mockResolvedValueOnce([fila({ stock_actual: 1 })]);
 
       const carrito = await service.obtener(1);
 
@@ -240,6 +238,17 @@ describe('CarritoService', () => {
       });
       // Catalog-valid lines add to the total even when stock is short.
       expect(carrito.total).toBe('30.00');
+    });
+
+    it('deja imagenPrincipal null cuando el producto no tiene imagen activa', async () => {
+      const { service, prisma } = setup();
+      prisma.$queryRaw.mockResolvedValueOnce([
+        fila({ imagen_principal_id: null, imagen_principal_url: null }),
+      ]);
+
+      const carrito = await service.obtener(1);
+
+      expect(carrito.items[0].producto.imagenPrincipal).toBeNull();
     });
 
     it('devuelve idCarrito sin líneas cuando el carrito existe pero está vacío', async () => {

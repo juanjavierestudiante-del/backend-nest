@@ -17,7 +17,7 @@ import {
   CarritoItemDto,
 } from './dto/carrito.dto.js';
 
-/** Flat row returned by the single cart query (Q1). */
+/** Flat row returned by the single cart query. */
 interface FilaCarrito {
   id_carrito: number;
   fecha_creacion: Date;
@@ -50,12 +50,8 @@ interface FilaCarrito {
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
-}
-
-interface FilaImagen {
-  id_producto: number;
-  id_imagen: number;
-  url: string;
+  imagen_principal_id: number | null;
+  imagen_principal_url: string | null;
 }
 
 interface FilaConteo {
@@ -317,9 +313,9 @@ export class CarritoService {
   }
 
   /**
-   * Reads the user's cart in two flat queries: cart lines (Q1) and the main
-   * product image (Q2). A missing cart returns an empty payload with a null
-   * id; reads never create or mutate rows.
+   * Reads the user's cart in a single flat statement: lines, catalog state,
+   * price, stock and the main product image. A missing cart returns an empty
+   * payload with a null id; reads never create or mutate rows.
    */
   async obtener(idUsuario: number): Promise<CarritoDto> {
     const filas = await this.prisma.$queryRaw<FilaCarrito[]>(Prisma.sql`
@@ -353,7 +349,9 @@ export class CarritoService {
              cat.estado AS categoria_estado,
              pp.precio_unitario,
              pp.estado AS precio_estado,
-             inv.stock_actual
+             inv.stock_actual,
+             img.id_imagen AS imagen_principal_id,
+             img.url AS imagen_principal_url
         FROM carrito c
         LEFT JOIN carrito_detalle d ON d.id_carrito = c.id_carrito
         LEFT JOIN producto_variante v ON v.id_variante = d.id_variante
@@ -366,6 +364,14 @@ export class CarritoService {
                ON pp.id_lista_precio = v.id_lista_precio
               AND pp.id_presentacion = p.id_presentacion
         LEFT JOIN inventario inv ON inv.id_variante = v.id_variante
+        LEFT JOIN LATERAL (
+          SELECT i.id_imagen, i.url
+            FROM imagen_producto i
+           WHERE i.id_producto = prod.id_producto
+             AND i.estado = ${EstadoGenerico.Activo}::"EstadoGenerico"
+           ORDER BY i.principal DESC, i.orden_imagen ASC, i.id_imagen ASC
+           LIMIT 1
+        ) img ON true
        WHERE c.id_usuario = ${idUsuario}
        ORDER BY d.id_detalle ASC
     `);
@@ -379,15 +385,6 @@ export class CarritoService {
     if (conLineas.length === 0) {
       return this.vacio(primera.id_carrito, primera.fecha_creacion);
     }
-
-    const idsProducto = [
-      ...new Set(
-        conLineas
-          .map((fila) => fila.id_producto)
-          .filter((id): id is number => id !== null),
-      ),
-    ];
-    const imagenPorProducto = await this.imagenesPrincipales(idsProducto);
 
     let total = new Prisma.Decimal(0);
     let unidades = 0;
@@ -423,7 +420,10 @@ export class CarritoService {
           idProducto: fila.id_producto as number,
           nombre: fila.producto_nombre as string,
           slug: fila.producto_slug as string,
-          imagenPrincipal: imagenPorProducto.get(fila.id_producto as number) ?? null,
+          imagenPrincipal:
+            fila.imagen_principal_id !== null && fila.imagen_principal_url !== null
+              ? { idImagen: fila.imagen_principal_id, url: fila.imagen_principal_url }
+              : null,
         },
         variante: {
           idVariante: fila.id_variante as number,
@@ -561,28 +561,6 @@ export class CarritoService {
         `Stock insuficiente: disponible ${stockActual}, solicitado ${cantidad}.`,
       );
     }
-  }
-
-  private async imagenesPrincipales(
-    idsProducto: number[],
-  ): Promise<Map<number, { idImagen: number; url: string }>> {
-    if (idsProducto.length === 0) return new Map();
-
-    const filas = await this.prisma.$queryRaw<FilaImagen[]>(Prisma.sql`
-      SELECT DISTINCT ON (i.id_producto)
-             i.id_producto,
-             i.id_imagen,
-             i.url
-        FROM imagen_producto i
-       WHERE i.id_producto IN (${Prisma.join(idsProducto)})
-         AND i.estado = 'Activo'
-       ORDER BY i.id_producto ASC,
-                i.principal DESC,
-                i.orden_imagen ASC,
-                i.id_imagen ASC
-    `);
-
-    return new Map(filas.map((fila) => [fila.id_producto, { idImagen: fila.id_imagen, url: fila.url }]));
   }
 
   private vacio(idCarrito: number | null, fechaCreacion: Date | null = null): CarritoDto {
