@@ -17,6 +17,7 @@ API REST para la plataforma comercial de Trinity Party, desarrollada con **NestJ
   - Snapshot inmutable de nombres, SKUs y precios al crear pedidos.
   - Más de 20 reglas comerciales validadas por triggers y funciones PL/pgSQL directamente en base de datos.
 - **Base de Datos Serverless**: PostgreSQL alojado en [Neon](https://neon.tech) con pooling para runtime y conexiones directas para migraciones.
+- **Reportes**: Estadísticas de ventas por día y estado, más reporte PDF de pedidos por rango de fechas.
 - **Documentación Swagger**: Documentación interactiva autogenerada en `/docs` (disponible en desarrollo).
 
 ---

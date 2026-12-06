@@ -186,6 +186,29 @@ Controlador: `src/modules/inventario/inventario.controller.ts`
 | `GET /inventario/movimientos` | `ADMIN`, `EMPLEADO` | Consulta la bitácora histórica de movimientos de stock con filtros. |
 | `POST /inventario/movimientos` | `ADMIN`, `EMPLEADO` | Registra un movimiento manual de inventario (`Ajuste`, `Merma`, etc.) con bloqueo transaccional. |
 
+### Vista enriquecida del panel (`/admin/inventario`)
+
+Controlador: `src/modules/inventario/inventario-admin.controller.ts`
+
+| Método y Ruta | Rol Requerido | Descripción |
+| --- | --- | --- |
+| `GET /admin/inventario` | `ADMIN`, `EMPLEADO` | Lista variantes con producto, marca, atributo principal, stock y presentaciones disponibles. |
+| `GET /admin/inventario/alertas` | `ADMIN`, `EMPLEADO` | Variantes sin registro o con stock en/bajo el mínimo. |
+| `GET /admin/inventario/:idVariante/historial` | `ADMIN`, `EMPLEADO` | Últimos movimientos de la variante con usuario y motivo. |
+| `PUT /admin/inventario/:idVariante` | `ADMIN` | Fija stock actual/mínimo/máximo y registra un `Ajuste` si cambia el stock. |
+| `PATCH /admin/inventario/:idVariante/ajustar` | `ADMIN` | Suma o resta un delta firmado en unidades físicas. |
+
+---
+
+## Módulo: Reportes y estadísticas (`/admin`)
+
+Controladores: `src/modules/reportes/estadisticas-admin.controller.ts` y `src/modules/reportes/reporte-pdf-admin.controller.ts`
+
+| Método y Ruta | Rol Requerido | Descripción |
+| --- | --- | --- |
+| `GET /admin/estadisticas/ventas` | `ADMIN`, `EMPLEADO` | Serie diaria, ventas totales, ticket promedio y pedidos por estado. Acepta `dias` o `desde`/`hasta`. |
+| `GET /admin/reportes/pedidos.pdf` | `ADMIN`, `EMPLEADO` | Descarga un PDF con el resumen y la tabla de pedidos del rango. |
+
 ---
 
 ## Módulo: Métodos y Configuración de Entrega (`/entrega` y `/admin`)
