@@ -270,7 +270,8 @@ export class EntregaService {
   }
 
   async obtenerConfiguracion(): Promise<ConfiguracionEntregaRespuestaDto> {
-    // Read-only: the row is seeded by migration. A GET must never write.
+    // Read-only: a GET must never write. The row is created by the admin PATCH
+    // (or a seed); if it is missing, return the documented defaults.
     const config = await this.prisma.configuracionEntrega.findUnique({
       where: { id: 1 },
       select: CONFIG_SELECT,

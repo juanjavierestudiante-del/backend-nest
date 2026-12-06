@@ -101,6 +101,16 @@ pnpm exec prisma generate                      # regenerar cliente
 - Aplicar migraciones con `prisma migrate deploy`; nunca aceptar un reset en la base principal.
 - Atributo color: un valor puede no tener `visualValue` (`null`); el frontend debe mostrarlo neutro.
 
+## Rendimiento y SQL nativo
+- La latencia dominante es el round trip a Neon (~180 ms desde local); el SQL ejecuta en <0,2 ms. Cada sentencia cuenta: `Promise.all` no paraleliza con `@prisma/adapter-neon`.
+- Prisma para CRUD y consultas simples; `Prisma.sql` parametrizado cuando reduzca sentencias (lecturas de carrito/pedidos, confirmar/cancelar, listados públicos). Nunca `$queryRawUnsafe`.
+- `GET /entrega/configuracion` es solo lectura (`findUnique`, defaults si falta); el `upsert` queda en el `PATCH` admin.
+- Los listados públicos `GET /marcas` y `GET /entrega/puntos` usan una sola sentencia con `LEFT JOIN LATERAL` y `COUNT(*)` para devolver `meta.total` incluso con página vacía.
+- `POST /pedidos` carga el carrito en una SQL y escribe pedido/detalle con `INSERT ... RETURNING`; no volver a introducir includes profundos ni relecturas.
+- Confirmar/cancelar: el lock de inventario devuelve `stock_actual` (`SELECT ... FOR UPDATE`) y los movimientos + stock se aplican en una sola sentencia con `WITH ... UPDATE ... FROM (VALUES ...)`. No volver a hacer `inventario.update` por variante.
+- `GET /carrito` y `GET /productos/:slug` resuelven en una sola consulta (imágenes y agregados JSON incluidos).
+- Las mediciones se hacen con el log de queries de Prisma y reloj de pared; no confundir tiempo SQL con tiempo HTTP. Las pruebas de integración requieren rama desechable.
+
 ## Pendientes
 - **Reducir sentencias en `registrarMovimientoManual`**: que el `SELECT … FOR UPDATE` devuelva el stock (evita relectura de `inventario`) y no releer el `movimiento` ni el `usuario` recién escritos.
 - **Mover `InventarioService` a `src/modules/inventario/`**: hoy vive en `pedidos/` por ser compartido con el flujo de pedidos; separarlo cuando el módulo de inventario deje de depender de `PedidosModule`.

@@ -6,6 +6,36 @@ Registro cronológico de cambios, mejoras y correcciones realizadas en el reposi
 
 ## [Sin versionar]
 
+### Rendimiento: arquitectura híbrida Prisma + SQL nativo (2026-12-05)
+
+Diagnóstico: con `EXPLAIN ANALYZE` las consultas ejecutan en 0,05–0,18 ms, pero cada
+round trip local → Neon (`us-west-2`) cuesta ~180 ms. El cuello de botella eran las
+sentencias encadenadas (round trips), no el SQL. Se mantiene Prisma para CRUD y se
+pasó a SQL nativo (`Prisma.sql`) donde reduce sentencias.
+
+| Endpoint | Antes | Después |
+|---|---|---|
+| `GET /entrega/configuracion` | 0,91–1,42 s (upsert) | 0,19–0,29 s (1 SELECT) |
+| `GET /marcas` | 0,71–0,90 s (4 RTT) | 0,20–0,32 s (1 SQL) |
+| `GET /entrega/puntos` | 0,70–0,83 s (4 RTT) | 0,18–0,19 s (1 SQL) |
+| `GET /carrito` | ~413 ms (2 SQL) | ~180 ms (1 SQL) |
+| `POST /carrito/items` | ~15 sentencias, ~2,7 s (est.) | 7 RTT, ~1,37 s |
+| `PATCH /carrito/items/:id` | ~13 sentencias (est.) | 7 RTT, ~1,29 s |
+| `POST /pedidos` | ~20 sentencias, ~3,6 s (est.) | 8 RTT, ~1,44 s |
+| `PATCH /pedidos/:id/confirmar` | 13 + N variantes (est.) | 8 RTT, ~1,47 s, sin depender de N |
+| `PATCH /pedidos/:id/cancelar` (CONFIRMADO) | 13 + N (est.) | 8 RTT, ~1,50 s |
+| `PATCH /pedidos/:id/cancelar` (PENDIENTE) | ~11 (est.) | 5 RTT, ~0,99 s |
+| `GET /productos/:slug` | 4 sentencias, ~0,54 s | 1 SQL, ~0,20–0,29 s |
+
+- `perf(entrega)`: configuración sin `upsert` en el GET; puntos públicos en una sentencia con `LEFT JOIN LATERAL` y `meta.total`.
+- `perf(marcas)`: listado público activo en una sola sentencia; se conserva Prisma para el CRUD.
+- `perf(carrito)`: `GET /carrito` con imagen principal en la misma consulta; contexto de escritura (catálogo, precio, stock, línea y conteo) en una sola SQL.
+- `perf(pedidos)`: carga del carrito en una SQL, `INSERT ... RETURNING` para pedido y detalle, DTO sin relectura; confirmar/cancelar con lock que devuelve el stock y movimientos + stock en una sola sentencia (`WITH ... UPDATE ... FROM (VALUES ...)`).
+- `perf(catalogo)`: detalle público con variantes, imágenes y grilla lista × presentación × precio como JSON en una sola consulta.
+- Validación: 258 pruebas unitarias, e2e de carrito, pedidos (incluye concurrencia, stock insuficiente, variantes duplicadas y regla 22) y catálogo ejecutadas contra una rama Neon desechable.
+
+---
+
 ### Fase 6: Carrito de Compras y Rate Limiting (2026-11-14 a 2026-11-15)
 - **Documentación y Seguridad**:
   - `docs(carrito)`: Registro de políticas de rate limits, configuración de Swagger y notas operativas (`7756c54`).
