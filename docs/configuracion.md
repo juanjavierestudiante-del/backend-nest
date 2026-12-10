@@ -27,8 +27,19 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 | `PRISMA_TX_TIMEOUT_MS` | No | `15000` | Tiempo máximo de espera en milisegundos para una transacción interactiva de Prisma antes de abortar por timeout. Por defecto `15000` (15 segundos). |
 | `PRISMA_TX_MAX_WAIT_MS` | No | `10000` | Tiempo máximo en milisegundos que Prisma esperará para adquirir una conexión del pool para una transacción. Por defecto `10000` (10 segundos). |
 | `PRISMA_LOG_QUERIES` | No | `true` | Habilita el log detallado de consultas SQL de Prisma en stdout. En desarrollo está activo por defecto. *(Nota: se lee directamente en `src/prisma/prisma.service.ts` y no pasa por la validación de `class-validator` en `src/config/env.validation.ts`)*. |
-| `ADMIN_EMAIL` | No | `admin@example.com` | Email del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Opcional; si falta, el seed no crea usuario. |
-| `ADMIN_PASSWORD` | No | `SuperSecurePassword123!` | Contraseña del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Se hashea con Argon2. |
+| `ADMIN_EMAIL` | No | `admin@example.com` | Email del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Opcional; si falta, el seed no crea usuario. Solo se usa en el seed, no en runtime. |
+| `ADMIN_PASSWORD` | No | `SuperSecurePassword123!` | Contraseña del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Se hashea con Argon2. Solo se usa en el seed. |
+| `CLOUDINARY_CLOUD_NAME` | No | `mi-cloud` | Cloud name de Cloudinary para el módulo de imágenes. Si falta, la subida de imágenes no está configurada. |
+| `CLOUDINARY_API_KEY` | No | `123456789012345` | API key de Cloudinary. No versionar el valor real. |
+| `CLOUDINARY_API_SECRET` | No | `change-me` | API secret de Cloudinary. No versionar el valor real. |
+
+### Clasificación por uso
+
+- **Runtime obligatorias:** `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`.
+- **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
+- **Solo migraciones/CLI:** `DIRECT_URL`.
+- **Solo seed:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
+- **Sin consumidor actual:** `REDIS_URL` no se usa en el código; puede eliminarse de los `.env` locales cuando se confirme que no hay otra herramienta que la lea.
 
 ---
 
@@ -52,25 +63,28 @@ El proyecto no utiliza un PostgreSQL local: la base de datos se aloja en **Neon 
 
 ## Modos de Cookies por Entorno
 
-La cookie que almacena el `refreshToken` tiene configuraciones recomendadas según la arquitectura de despliegue:
+La cookie que almacena el `refreshToken` se emite con `HttpOnly`, `path=/auth`
+y `maxAge` derivado de `JWT_REFRESH_EXPIRES_IN`. `Secure` y `SameSite` se
+configuran por entorno:
 
-- **Desarrollo local** (Frontend en `localhost:5173`, Backend en `localhost:3000`):
-  ```env
-  COOKIE_SECURE=false
-  COOKIE_SAMESITE=lax
-  ```
-- **Producción con dominios compartidos** (ej. `app.midominio.com` y `api.midominio.com`):
-  ```env
-  COOKIE_SECURE=true
-  COOKIE_SAMESITE=lax
-  ```
-- **Producción con dominios cruzados / distintos** (ej. Frontend en Vercel/Netlify y Backend en `*.onrender.com`):
-  ```env
-  COOKIE_SECURE=true
-  COOKIE_SAMESITE=none
-  ```
+| Escenario | `COOKIE_SECURE` | `COOKIE_SAMESITE` | Requisito |
+| --- | --- | --- | --- |
+| Desarrollo local (`localhost:5173` → `localhost:3000`) | `false` | `lax` | Mismo sitio; no requiere HTTPS. |
+| Producción con mismo sitio registrable (`app.dominio.com` + `api.dominio.com`) | `true` | `lax` | Ambos hosts comparten el dominio registrable; CORS exacto con credenciales. |
+| Producción cross-site (`frontend.onrender.com` + `backend.onrender.com`) | `true` | `none` | Son sitios distintos; el navegador exige `Secure` y puede bloquear cookies de terceros. |
+| Frontend y API en dominios completamente distintos | `true` | `none` | Verificar restricciones de cookies de terceros (Safari/iOS, modo incógnito). |
 
-> La función `validateEnv` lanzará un error crítico al inicio si detecta `COOKIE_SAMESITE=none` sin `COOKIE_SECURE=true`.
+> `validateEnv` lanza un error al arrancar si `COOKIE_SAMESITE=none` no va
+> acompañado de `COOKIE_SECURE=true`. En producción también exige `Secure=true`,
+> `SameSite` explícito, `JWT_SECRET` de al menos 32 caracteres y un
+> `FRONTEND_URL` que no sea localhost.
+
+**Decisión pendiente:** los dominios definitivos de Render no están definidos en
+el repositorio. No se debe elegir `lax` o `none` por conveniencia: primero hay
+que confirmar si frontend y backend comparten dominio registrable. En
+`*.onrender.com` cada subdominio es un sitio distinto a efectos de cookies, por
+lo que `SameSite=None; Secure` sería el escenario probable, con prueba real en
+Safari/iOS antes de lanzar.
 
 ---
 
@@ -78,3 +92,4 @@ La cookie que almacena el `refreshToken` tiene configuraciones recomendadas seg�
 - [Arquitectura del Sistema](arquitectura.md)
 - [Guía de Desarrollo](desarrollo.md)
 - [Políticas de Rate Limiting](rate-limiting.md)
+- [Despliegue en Render](render.md)

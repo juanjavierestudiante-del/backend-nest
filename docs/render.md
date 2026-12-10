@@ -1,0 +1,91 @@
+# Despliegue en Render — Backend NestJS
+
+Guía de preparación. No crea servicios, no modifica el panel de Render y no
+contiene valores de producción.
+
+## Servicio
+
+| Campo | Valor |
+| --- | --- |
+| Tipo | Web Service (Node) |
+| Repositorio | `backend-nest` |
+| Rama | `master` |
+| Región | Oregon |
+| Root Directory | `.` (el repositorio backend es la raíz del servicio) |
+| Runtime | Node 22 |
+| Build Command | `corepack enable && corepack prepare pnpm@12.15.0 --activate && pnpm install --frozen-lockfile && pnpm build` |
+| Start Command | `pnpm start:prod` |
+| Health Check Path | `/health` |
+
+`pnpm build` ejecuta `prisma generate && nest build` y genera `dist/main.js`.
+`start:prod` ejecuta `node dist/main.js`, que es el artefacto real verificado.
+
+Si Render no expone `corepack`, usar como alternativa:
+
+```bash
+npm install -g pnpm@12.15.0 && pnpm install --frozen-lockfile && pnpm build
+```
+
+No hay `Dockerfile` en el backend; la estrategia prevista es el runtime Node
+nativo de Render. Si más adelante se decide usar Docker, habrá que crear y
+validar una imagen específica.
+
+## Variables de entorno
+
+| Variable | Runtime | Producción | Notas |
+| --- | --- | --- | --- |
+| `NODE_ENV` | Sí | `production` | Deshabilita Swagger y activa validaciones de producción. |
+| `PORT` | Sí | Inyectado por Render o `3000` | El proceso escucha en `0.0.0.0`. |
+| `DATABASE_URL` | Sí | Cadena pooled de Neon | Debe incluir `sslmode=require`. |
+| `DIRECT_URL` | No en runtime | Cadena directa de Neon | Solo la usa Prisma Migrate / CLI. |
+| `JWT_SECRET` | Sí | Secreto de ≥32 caracteres | No versionar ni reutilizar el de desarrollo. |
+| `FRONTEND_URL` | Sí | Origen exacto del frontend | Sin barra final ni comodines. |
+| `COOKIE_SECURE` | Sí | `true` | Obligatorio en producción. |
+| `COOKIE_SAMESITE` | Sí | `lax` o `none` según dominios | `none` exige `Secure=true`. |
+| `TRUST_PROXY` | Sí | `1` | Render está detrás de proxy. |
+| `AUTH_THROTTLE_LIMIT` | No | `10` o el valor aprobado | Ventana de 15 minutos para login/refresh. |
+| `PRISMA_TX_TIMEOUT_MS` | No | `15000` si se mantiene el valor actual | Límite de transacciones. |
+| `PRISMA_TX_MAX_WAIT_MS` | No | `10000` si se mantiene el valor actual | Límite de adquisición de conexión. |
+| `PRISMA_LOG_QUERIES` | No | `false` | Evitar logs SQL verbosos en producción. |
+| `CLOUDINARY_CLOUD_NAME` | No | Según cuenta | Necesario para subir imágenes. |
+| `CLOUDINARY_API_KEY` | No | Secreto | No versionar. |
+| `CLOUDINARY_API_SECRET` | No | Secreto | No versionar. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | No | Solo seed | No necesarios en runtime. |
+
+`REDIS_URL` no tiene consumidor en el código actual. No debe añadirse a Render
+salvo que otra herramienta lo requiera.
+
+## Orden de despliegue
+
+1. Confirmar que la rama `master` contiene los cambios consolidados.
+2. Configurar las variables de entorno de runtime.
+3. Ejecutar las migraciones con `pnpm prisma:deploy` desde un entorno autorizado
+   usando `DIRECT_URL`; no ejecutar migraciones automáticamente en cada arranque
+   sin decisión explícita.
+4. Desplegar y comprobar `/health`.
+5. Comprobar `/users/health/ready`; debe responder `200` con `database: up`.
+6. Probar login/refresh con el frontend real y verificar la cookie.
+
+## Healthchecks
+
+- `/health`: liveness canónico. No consulta Neon.
+- `/users/health/ready`: readiness. Consulta la base con `SELECT 1` y timeout de
+  2,5 s; responde `503` si no está lista.
+- `/users/health`: liveness de compatibilidad.
+
+Render debe usar `/health` como health check. La readiness no debe configurarse
+como liveness si se quiere evitar que un fallo temporal de Neon reinicie el
+servicio.
+
+## CORS y cookies
+
+El backend usa un origen exacto (`FRONTEND_URL`) con credenciales. No se debe
+usar `*`.
+
+- Si frontend y backend comparten dominio registrable, `SameSite=Lax`.
+- Si están en subdominios distintos de `onrender.com`, se comportan como sitios
+  distintos: `SameSite=None; Secure`.
+- Antes de elegir, confirmar los dominios definitivos y probar el refresh en
+  Safari/iOS.
+
+Ver `docs/configuracion.md` para la matriz completa.

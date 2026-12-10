@@ -19,18 +19,137 @@ Controlador: `src/modules/auth/auth.controller.ts`
 | `POST /auth/login` | Público | Autentica con email y contraseña (Argon2); entrega access token y setea cookie de refresh token. |
 | `POST /auth/refresh` | Público | Rota el refresh token recibido vía cookie httpOnly y emite un nuevo access token. |
 | `POST /auth/logout` | Público | Revoca el refresh token activo y limpia la cookie del navegador. |
-| `GET /auth/me` | Autenticado (Cualquier rol) | Retorna los datos básicos y rol del usuario de la sesión actual. |
+| `GET /auth/me` | Autenticado (Cualquier rol) | Retorna los datos públicos del usuario de la sesión actual. |
+| `PATCH /auth/profile` | Autenticado (Cualquier rol) | Actualiza nombre, apellido y/o teléfono; emite un access token nuevo. |
+
+### Contrato de sesión
+
+`POST /auth/register`, `POST /auth/login` y `POST /auth/refresh` responden:
+
+```json
+{
+  "usuario": {
+    "id_usuario": 12,
+    "nombre": "Ana",
+    "apellido": "Pérez",
+    "email": "ana@example.com",
+    "telefono": "+59171234567",
+    "rol": "CLIENTE",
+    "estado": "Activo",
+    "emailVerificado": true,
+    "telefonoVerificado": false,
+    "fechaRegistro": "2026-01-01T00:00:00.000Z"
+  },
+  "accessToken": "<jwt>"
+}
+```
+
+`UsuarioPublicoDto` no incluye `passwordHash`, tokens ni datos internos. Tampoco
+expone `avatarUrl` en el contrato actual.
+
+La cookie de refresh se llama `refresh_token`, es `HttpOnly`, usa `path=/auth`
+y los atributos `Secure`/`SameSite` definidos por `COOKIE_SECURE` y
+`COOKIE_SAMESITE`. El body nunca transporta el refresh token.
+
+### `POST /auth/register`
+
+Body:
+
+```json
+{
+  "nombre": "Ana",
+  "apellido": "Pérez",
+  "email": "ana@example.com",
+  "telefono": "71234567",
+  "password": "ClaveSegura123"
+}
+```
+
+- `nombre`: obligatorio, 1–150 caracteres.
+- `apellido`: opcional, máximo 150.
+- `email`: obligatorio, se normaliza a minúsculas.
+- `telefono`: obligatorio; acepta 8 dígitos, `591XXXXXXXX` o `+591XXXXXXXX`; se normaliza a `+591XXXXXXXX`.
+- `password`: 8–72 caracteres, al menos una letra y un dígito.
+- El rol siempre se fuerza a `CLIENTE`; el body no puede imponer otro rol.
+
+Errores: `400` validación, `409` email/teléfono duplicado, `429` rate limit.
+
+### `POST /auth/login`
+
+Body:
+
+```json
+{ "email": "ana@example.com", "password": "ClaveSegura123" }
+```
+
+Errores: `400` validación, `401` credenciales inválidas o cuenta inactiva, `429` rate limit.
+
+### `POST /auth/refresh`
+
+Sin body. Requiere la cookie `refresh_token`. Rota el token, revoca el anterior
+y responde con el mismo contrato de sesión. Si el token falta, es inválido,
+está expirado o fue revocado: `401`. Rate limit: `429`.
+
+### `POST /auth/logout`
+
+Sin body. Es idempotente: revoca el refresh token si es válido, limpia la cookie
+y responde `204`. No falla si el token ya no existe o ya estaba revocado.
+
+### `GET /auth/me`
+
+Requiere `Authorization: Bearer <accessToken>`. Devuelve el objeto
+`UsuarioPublicoDto` de forma plana (sin sobre `data`). Errores: `401`.
+
+### `PATCH /auth/profile`
+
+Requiere `Authorization: Bearer <accessToken>`.
+
+Body (al menos un campo):
+
+```json
+{ "nombre": "Ana María", "apellido": "López", "telefono": "71234568" }
+```
+
+- `nombre`: opcional, 1–150 caracteres.
+- `apellido`: opcional, máximo 150; admite `null`.
+- `telefono`: opcional; se normaliza a `+591XXXXXXXX`. Si cambia, el backend marca `telefonoVerificado=false`.
+- No admite email, password, rol, estado ni identificadores; `forbidNonWhitelisted` responde `400`.
+
+Respuesta:
+
+```json
+{
+  "usuario": { "id_usuario": 12, "nombre": "Ana María", "apellido": "López", "telefono": "+59171234568" },
+  "accessToken": "<jwt-nuevo>"
+}
+```
+
+Errores: `400` sin campos o validación, `401` no autenticado/inactivo, `409` teléfono duplicado.
 
 ---
 
-## Módulo: Usuarios (`/users`)
+## Módulo: Usuarios y salud (`/users`, `/health`)
 
-Controlador: `src/modules/users/users.controller.ts`
+Controladores: `src/modules/users/users.controller.ts` y `src/modules/health/health.controller.ts`
 
 | Método y Ruta | Rol Requerido | Descripción |
 | --- | --- | --- |
-| `GET /users/health` | Público | Endpoint de comprobación de salud del módulo de usuarios. |
-| `GET /users/me` | Autenticado (Cualquier rol) | Obtiene el perfil completo del usuario autenticado. |
+| `GET /health` | Público | Liveness canónico para Render. No consulta la base de datos. |
+| `GET /users/health` | Público | Liveness de compatibilidad. No consulta la base de datos. |
+| `GET /users/health/ready` | Público | Readiness con `SELECT 1` y timeout de 2,5 s. |
+| `GET /users/me` | Autenticado (Cualquier rol) | Devuelve `id_usuario`, `email`, `rol`, `fechaRegistro` y `fechaActualizacion`. No es el perfil completo. |
+
+### Healthchecks
+
+- `GET /health` → `200 { "status": "ok" }`. Es la ruta recomendada para el healthcheck de Render.
+- `GET /users/health` → `200 { "status": "ok" }`. Se conserva por compatibilidad.
+- `GET /users/health/ready`:
+  - `200 { "status": "ok", "database": "up" }` si la base responde.
+  - `503 { "status": "error", "database": "down" }` si falla o vence el timeout.
+  - No expone detalles internos del error.
+
+La distinción es intencional: liveness no debe depender de Neon; readiness sí
+verifica la base para retirar la instancia de tráfico si no está lista.
 
 ---
 
@@ -173,6 +292,134 @@ Controlador: `src/modules/inventario/inventario.controller.ts`
 | `GET /inventario/stock/:idVariante` | `ADMIN`, `EMPLEADO` | Consulta el nivel de inventario y stock disponible de una variante particular. |
 | `GET /inventario/movimientos` | `ADMIN`, `EMPLEADO` | Consulta la bitácora histórica de movimientos de stock con filtros. |
 | `POST /inventario/movimientos` | `ADMIN`, `EMPLEADO` | Registra un movimiento manual de inventario (`Ajuste`, `Merma`, etc.) con bloqueo transaccional. |
+
+### Inventario administrativo (`/admin/inventario`)
+
+Controlador: `src/modules/inventario/inventario-admin.controller.ts`
+
+| Método y Ruta | Rol Requerido | Descripción |
+| --- | --- | --- |
+| `GET /admin/inventario` | `ADMIN`, `EMPLEADO` | Listado paginado de variantes con su stock. |
+| `GET /admin/inventario/alertas` | `ADMIN`, `EMPLEADO` | Variantes sin registro o con `stockActual <= stockMinimo`. |
+| `GET /admin/inventario/:idVariante/historial` | `ADMIN`, `EMPLEADO` | Últimos 100 movimientos de la variante. |
+| `PUT /admin/inventario/:idVariante` | `ADMIN` | Fija stock y límites de forma absoluta. |
+| `PATCH /admin/inventario/:idVariante/ajustar` | `ADMIN` | Registra un delta firmado. |
+
+#### Listado
+
+`GET /admin/inventario?page=1&limit=20`
+
+Query: `page` (entero ≥1, por defecto 1), `limit` (entero 1–50, por defecto 20).
+
+Respuesta:
+
+```json
+{
+  "items": [
+    {
+      "idProducto": 3,
+      "producto": "Globo Cromado",
+      "idVariante": 7,
+      "sku": "GLO-0007-0001",
+      "marca": "Trinity",
+      "unidad": null,
+      "estado": "Activo",
+      "stockActual": 24,
+      "stockMinimo": 12,
+      "stockMaximo": 100,
+      "tieneRegistro": true,
+      "productoInfo": { "idProducto": 3, "nombre": "Globo Cromado" },
+      "atributoPrincipal": { "nombre": "Color", "valor": "Dorado" },
+      "inventario": { "stockActual": 24, "stockMinimo": 12, "stockMaximo": 100 },
+      "presentaciones": [
+        { "idPresentacion": 11, "nombre": "Docena", "cantidadBase": 12, "principal": true, "disponible": 2 }
+      ]
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "limit": 20,
+  "totalPages": 1
+}
+```
+
+`tieneRegistro=false` indica que no existe fila en `inventario`; el stock se
+muestra como 0. El backend no crea la fila automáticamente.
+
+#### Alertas
+
+`GET /admin/inventario/alertas` devuelve un array de filas con la misma forma
+que `items`, incluyendo variantes sin registro.
+
+#### Historial
+
+`GET /admin/inventario/:idVariante/historial` devuelve un array (máximo 100,
+más reciente primero):
+
+```json
+[
+  {
+    "idMovimiento": 5,
+    "tipo": "Ajuste",
+    "cantidad": 6,
+    "stockAnterior": 18,
+    "stockNuevo": 24,
+    "motivo": "Reposición",
+    "usuario": "Ana Pérez",
+    "fecha": "2026-01-01T00:00:00.000Z"
+  }
+]
+```
+
+Errores: `404` si la variante no existe.
+
+#### Actualización absoluta
+
+`PUT /admin/inventario/:idVariante` (solo `ADMIN`)
+
+Body:
+
+```json
+{
+  "stockActual": 30,
+  "stockMinimo": 10,
+  "stockMaximo": 200,
+  "motivo": "Conteo físico"
+}
+```
+
+Todos los campos son opcionales; `stockMaximo` admite `null`. El servicio bloquea
+la fila con `SELECT … FOR UPDATE`, calcula el delta contra el stock actual y
+registra un movimiento `Ajuste` cuando el delta no es cero. Respuesta:
+
+```json
+{ "idVariante": 7, "stockActual": 30, "stockMinimo": 10, "stockMaximo": 200 }
+```
+
+Errores: `400` stock negativo, máximo menor al mínimo o datos inválidos;
+`404` variante sin registro de inventario. No crea la fila automáticamente.
+
+#### Ajuste relativo
+
+`PATCH /admin/inventario/:idVariante/ajustar` (solo `ADMIN`)
+
+Body:
+
+```json
+{ "cantidad": -5, "motivo": "Retiro de unidades" }
+```
+
+`cantidad` debe ser entero distinto de cero; puede ser negativa. Respuesta: DTO
+de movimiento (`idMovimiento`, `tipo`, `cantidad`, `stockAnterior`, `stockNuevo`,
+`motivo`, `fecha`, etc.). Errores: `400` cantidad cero o stock resultante
+negativo; `404` variante sin inventario; `403` si el actor no es `ADMIN`.
+
+#### Nota sobre movimientos legacy
+
+`POST /inventario/movimientos` conserva el comportamiento previo: `ADMIN` puede
+registrar todos los tipos manuales; `EMPLEADO` puede registrar `Compra`,
+`IngresoInicial` y `Merma`, pero `Ajuste` y `Conteo` responden `403`. Esa
+decisión de permisos sigue pendiente y no se modificó en esta fase.
 
 ---
 
