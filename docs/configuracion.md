@@ -24,14 +24,14 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 | `COOKIE_SAMESITE` | No | `lax` | Política `SameSite` para la cookie de refresco (`lax`, `strict`, `none`). Regla estricta: `none` requiere obligatoriamente `COOKIE_SECURE=true`. |
 | `TRUST_PROXY` | No | `1` | Número de saltos de proxy inverso de confianza (útil en plataformas como Render o balanceadores). Permite a `ThrottlerGuard` y Express obtener la IP real del cliente desde `X-Forwarded-For`. |
 | `AUTH_THROTTLE_LIMIT` | No | `10` | Límite máximo de peticiones por cliente en una ventana de 15 minutos para `/auth/login` y `/auth/refresh`. Si no se define, usa `10`. |
-| `PRISMA_TX_TIMEOUT_MS` | No | `15000` | Tiempo máximo de espera en milisegundos para una transacción interactiva de Prisma antes de abortar por timeout. Por defecto `15000` (15 segundos). |
-| `PRISMA_TX_MAX_WAIT_MS` | No | `10000` | Tiempo máximo en milisegundos que Prisma esperará para adquirir una conexión del pool para una transacción. Por defecto `10000` (10 segundos). |
-| `PRISMA_LOG_QUERIES` | No | `true` | Habilita el log detallado de consultas SQL de Prisma en stdout. En desarrollo está activo por defecto. *(Nota: se lee directamente en `src/prisma/prisma.service.ts` y no pasa por la validación de `class-validator` en `src/config/env.validation.ts`)*. |
-| `ADMIN_EMAIL` | No | `admin@example.com` | Email del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Opcional; si falta, el seed no crea usuario. Solo se usa en el seed, no en runtime. |
-| `ADMIN_PASSWORD` | No | `SuperSecurePassword123!` | Contraseña del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Se hashea con Argon2. Solo se usa en el seed. |
-| `CLOUDINARY_CLOUD_NAME` | No | `mi-cloud` | Cloud name de Cloudinary para el módulo de imágenes. Si falta, la subida de imágenes no está configurada. |
-| `CLOUDINARY_API_KEY` | No | `123456789012345` | API key de Cloudinary. No versionar el valor real. |
-| `CLOUDINARY_API_SECRET` | No | `change-me` | API secret de Cloudinary. No versionar el valor real. |
+| `PRISMA_TX_TIMEOUT_MS` | No | `5000` | Tiempo máximo de espera en milisegundos para una transacción interactiva de Prisma antes de abortar por timeout. Si no se define, usa `5000` (5 segundos). |
+| `PRISMA_TX_MAX_WAIT_MS` | No | `2000` | Tiempo máximo en milisegundos que Prisma esperará para adquirir una conexión del pool para una transacción. Si no se define, usa `2000` (2 segundos). |
+| `PRISMA_LOG_QUERIES` | No | `true` fuera de producción | Habilita el log detallado de consultas SQL de Prisma en stdout. Fuera de producción está activo; en producción está apagado salvo que se defina `PRISMA_LOG_QUERIES=true`. *(Nota: se lee directamente en `src/prisma/prisma.service.ts` y no pasa por la validación de `class-validator` en `src/config/env.validation.ts`)*. |
+| `ADMIN_EMAIL` | No | — | Email del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Si falta, el seed no crea usuario. Solo se usa en el seed, no en runtime. |
+| `ADMIN_PASSWORD` | No | — | Contraseña del usuario administrador inicial para el script de seed (`prisma/seed.ts`). Se define en el entorno del seed y se hashea con Argon2; nunca se versiona. |
+| `CLOUDINARY_CLOUD_NAME` | No | — | Cloud name de Cloudinary para el módulo de imágenes. Si falta, la subida de imágenes no está configurada. |
+| `CLOUDINARY_API_KEY` | No | — | API key de Cloudinary. No versionar el valor real. |
+| `CLOUDINARY_API_SECRET` | No | — | API secret de Cloudinary. No versionar el valor real. |
 
 ### Clasificación por uso
 

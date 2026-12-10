@@ -44,8 +44,8 @@ validar una imagen específica.
 | `COOKIE_SAMESITE` | Sí | `lax` o `none` según dominios | `none` exige `Secure=true`. |
 | `TRUST_PROXY` | Sí | `1` | Render está detrás de proxy. |
 | `AUTH_THROTTLE_LIMIT` | No | `10` o el valor aprobado | Ventana de 15 minutos para login/refresh. |
-| `PRISMA_TX_TIMEOUT_MS` | No | `15000` si se mantiene el valor actual | Límite de transacciones. |
-| `PRISMA_TX_MAX_WAIT_MS` | No | `10000` si se mantiene el valor actual | Límite de adquisición de conexión. |
+| `PRISMA_TX_TIMEOUT_MS` | No | `5000` (default) o el valor aprobado | Límite de transacciones. |
+| `PRISMA_TX_MAX_WAIT_MS` | No | `2000` (default) o el valor aprobado | Límite de adquisición de conexión. |
 | `PRISMA_LOG_QUERIES` | No | `false` | Evitar logs SQL verbosos en producción. |
 | `CLOUDINARY_CLOUD_NAME` | No | Según cuenta | Necesario para subir imágenes. |
 | `CLOUDINARY_API_KEY` | No | Secreto | No versionar. |
