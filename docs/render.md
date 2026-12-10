@@ -13,8 +13,8 @@ contiene valores de producción.
 | Región | Oregon |
 | Root Directory | `.` (el repositorio backend es la raíz del servicio) |
 | Runtime | Node 22 |
-| Build Command | `corepack enable && corepack prepare pnpm@12.15.0 --activate && pnpm install --frozen-lockfile && pnpm build` |
-| Start Command | `pnpm start:prod` |
+| Build Command | `corepack enable && corepack prepare pnpm@12.15.0 --activate && pnpm install --frozen-lockfile --prod=false && pnpm build` |
+| Start Command | `node dist/main.js` (`pnpm start:prod` es equivalente) |
 | Health Check Path | `/health` |
 
 `pnpm build` ejecuta `prisma generate && nest build` y genera `dist/main.js`.
@@ -37,7 +37,7 @@ validar una imagen específica.
 | `NODE_ENV` | Sí | `production` | Deshabilita Swagger y activa validaciones de producción. |
 | `PORT` | Sí | Inyectado por Render o `3000` | El proceso escucha en `0.0.0.0`. |
 | `DATABASE_URL` | Sí | Cadena pooled de Neon | Debe incluir `sslmode=require`. |
-| `DIRECT_URL` | No en runtime | Cadena directa de Neon | Solo la usa Prisma Migrate / CLI. |
+| `DIRECT_URL` | Sí | Cadena directa de Neon | Prisma Migrate/CLI la usa para migrar, pero además `validateEnv` la exige para arrancar y `prisma.config.ts` la lee durante `prisma generate`: debe existir en build y runtime. |
 | `JWT_SECRET` | Sí | Secreto de ≥32 caracteres | No versionar ni reutilizar el de desarrollo. |
 | `FRONTEND_URL` | Sí | Origen exacto del frontend | Sin barra final ni comodines. |
 | `COOKIE_SECURE` | Sí | `true` | Obligatorio en producción. |
@@ -58,7 +58,10 @@ salvo que otra herramienta lo requiera.
 ## Orden de despliegue
 
 1. Confirmar que la rama `master` contiene los cambios consolidados.
-2. Configurar las variables de entorno de runtime.
+2. Configurar las variables de entorno de runtime **y de build**: `DATABASE_URL`,
+   `DIRECT_URL` y el resto de obligatorias deben existir también durante el build,
+   porque `pnpm build` ejecuta `prisma generate` y `prisma.config.ts` lee
+   `DIRECT_URL`.
 3. Ejecutar las migraciones con `pnpm prisma:deploy` desde un entorno autorizado
    usando `DIRECT_URL`; no ejecutar migraciones automáticamente en cada arranque
    sin decisión explícita.

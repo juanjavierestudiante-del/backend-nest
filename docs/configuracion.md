@@ -35,9 +35,9 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 
 ### Clasificación por uso
 
-- **Runtime obligatorias:** `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`.
+- **Runtime obligatorias:** `DATABASE_URL`, `DIRECT_URL`, `FRONTEND_URL`, `JWT_SECRET`. `DIRECT_URL` es obligatoria para arrancar (la valida `validateEnv`) y para el build (`prisma.config.ts` la lee en `prisma generate`), aunque las migraciones también la usen.
 - **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
-- **Solo migraciones/CLI:** `DIRECT_URL`.
+- **Solo migraciones/CLI (además de runtime):** `DIRECT_URL`.
 - **Solo seed:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
 - **Sin consumidor actual:** `REDIS_URL` no se usa en el código; puede eliminarse de los `.env` locales cuando se confirme que no hay otra herramienta que la lea.
 
