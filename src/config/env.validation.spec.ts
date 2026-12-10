@@ -8,6 +8,15 @@ describe('validateEnv', () => {
     FRONTEND_URL: 'http://localhost:5173',
   };
 
+  const prodBase = {
+    ...base,
+    NODE_ENV: 'production',
+    JWT_SECRET: 'x'.repeat(32),
+    FRONTEND_URL: 'https://shop.example.com',
+    COOKIE_SECURE: 'true',
+    COOKIE_SAMESITE: 'lax',
+  };
+
   it('accepts a minimal valid environment', () => {
     const env = validateEnv({ ...base });
     expect(env.DATABASE_URL).toBe(base.DATABASE_URL);
@@ -92,6 +101,65 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ ...base, AUTH_THROTTLE_LIMIT: 0 })).toThrow(/AUTH_THROTTLE_LIMIT/);
     expect(() => validateEnv({ ...base, AUTH_THROTTLE_LIMIT: 'abc' })).toThrow(
       /AUTH_THROTTLE_LIMIT/,
+    );
+  });
+
+  it('accepts only the documented NODE_ENV values', () => {
+    expect(validateEnv({ ...base, NODE_ENV: 'development' }).NODE_ENV).toBe('development');
+    expect(validateEnv({ ...base, NODE_ENV: 'test' }).NODE_ENV).toBe('test');
+    expect(() => validateEnv({ ...base, NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);
+  });
+
+  it('accepts a coherent production configuration', () => {
+    const env = validateEnv(prodBase);
+
+    expect(env.NODE_ENV).toBe('production');
+    expect(env.FRONTEND_URL).toBe('https://shop.example.com');
+    expect(env.COOKIE_SECURE).toBe(true);
+    expect(env.COOKIE_SAMESITE).toBe('lax');
+  });
+
+  it('rejects a short JWT_SECRET only in production', () => {
+    expect(() => validateEnv({ ...prodBase, JWT_SECRET: 'short' })).toThrow(/JWT_SECRET/);
+    expect(validateEnv({ ...base, JWT_SECRET: 'short' }).JWT_SECRET).toBe('short');
+  });
+
+  it('normalizes a trailing slash in FRONTEND_URL', () => {
+    expect(validateEnv({ ...base, FRONTEND_URL: 'http://localhost:5173/' }).FRONTEND_URL).toBe(
+      'http://localhost:5173',
+    );
+  });
+
+  it('rejects localhost FRONTEND_URL in production', () => {
+    expect(() =>
+      validateEnv({ ...prodBase, FRONTEND_URL: 'http://localhost:5173' }),
+    ).toThrow(/FRONTEND_URL/);
+    expect(() =>
+      validateEnv({ ...prodBase, FRONTEND_URL: 'http://127.0.0.1:5173' }),
+    ).toThrow(/FRONTEND_URL/);
+  });
+
+  it('requires secure and explicit SameSite cookies in production', () => {
+    expect(() => validateEnv({ ...prodBase, COOKIE_SECURE: 'false' })).toThrow(
+      /COOKIE_SECURE/,
+    );
+
+    const { COOKIE_SAMESITE: _omitted, ...sinSameSite } = prodBase;
+    expect(() => validateEnv(sinSameSite)).toThrow(/COOKIE_SAMESITE/);
+  });
+
+  it('rejects invalid numeric and boolean variables', () => {
+    expect(() => validateEnv({ ...base, PORT: 'abc' })).toThrow(/PORT/);
+    expect(() => validateEnv({ ...base, PORT: 0 })).toThrow(/PORT/);
+    expect(() => validateEnv({ ...base, PORT: 70_000 })).toThrow(/PORT/);
+    expect(() => validateEnv({ ...base, TRUST_PROXY: -1 })).toThrow(/TRUST_PROXY/);
+    expect(() => validateEnv({ ...base, TRUST_PROXY: 'abc' })).toThrow(/TRUST_PROXY/);
+    expect(() => validateEnv({ ...base, COOKIE_SECURE: 'yes' })).toThrow(/COOKIE_SECURE/);
+    expect(() => validateEnv({ ...base, AUTH_THROTTLE_LIMIT: '101' })).toThrow(
+      /AUTH_THROTTLE_LIMIT/,
+    );
+    expect(() => validateEnv({ ...base, PRISMA_TX_TIMEOUT_MS: 0 })).toThrow(
+      /PRISMA_TX_TIMEOUT_MS/,
     );
   });
 });

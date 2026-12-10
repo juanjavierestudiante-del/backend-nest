@@ -8,6 +8,7 @@ import {
   IsString,
   IsUrl,
   Matches,
+  Max,
   Min,
   validateSync,
 } from 'class-validator';
@@ -25,13 +26,16 @@ export class EnvironmentVariables {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
+  @Max(65_535)
   PORT?: number;
 
   @IsOptional()
-  @IsString()
-  NODE_ENV?: string;
+  @IsIn(['development', 'test', 'production'])
+  NODE_ENV?: 'development' | 'test' | 'production';
 
   // Exact frontend origin (no wildcards); used for CORS and cookie trust.
+  @Transform(({ value }) => (typeof value === 'string' ? value.replace(/\/+$/, '') : value))
   @IsUrl({ require_tld: false, require_protocol: true })
   FRONTEND_URL!: string;
 
@@ -79,17 +83,20 @@ export class EnvironmentVariables {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(0)
   TRUST_PROXY?: number;
 
   // Interactive-transaction limits for the order/inventory services (ms).
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   PRISMA_TX_TIMEOUT_MS?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   PRISMA_TX_MAX_WAIT_MS?: number;
 
   // Per-client request cap for POST /auth/login and /auth/refresh, over a
@@ -98,6 +105,7 @@ export class EnvironmentVariables {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   AUTH_THROTTLE_LIMIT?: number;
 
   @IsOptional()
@@ -127,5 +135,40 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
     );
   }
 
+  if (validated.NODE_ENV === 'production') {
+    if (validated.JWT_SECRET.length < 32) {
+      throw new Error(
+        'Invalid environment variables: JWT_SECRET must be at least 32 characters in production',
+      );
+    }
+    if (esHostLocal(validated.FRONTEND_URL)) {
+      throw new Error(
+        'Invalid environment variables: FRONTEND_URL cannot point to localhost in production',
+      );
+    }
+    if (validated.COOKIE_SECURE !== true) {
+      throw new Error(
+        'Invalid environment variables: COOKIE_SECURE must be true in production',
+      );
+    }
+    if (validated.COOKIE_SAMESITE === undefined) {
+      throw new Error(
+        'Invalid environment variables: COOKIE_SAMESITE must be explicitly set in production',
+      );
+    }
+  }
+
   return validated;
+}
+
+function esHostLocal(frontendUrl: string): boolean {
+  const hostname = new URL(frontendUrl).hostname.toLowerCase();
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    hostname.endsWith('.localhost')
+  );
 }
