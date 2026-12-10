@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma, TipoMovimiento } from '@prisma/client';
+import { Prisma, TipoMovimiento, type Inventario } from '@prisma/client';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
@@ -10,6 +10,7 @@ import {
   StockPaginadoDto,
 } from '../inventario/dto/inventario.dto.js';
 import { ListarMovimientosDto } from '../inventario/dto/listar-movimientos.dto.js';
+import type { ActualizarStockAdminDto } from '../inventario/dto/inventario-admin.dto.js';
 import { MovimientoManualDto } from './dto/movimiento-manual.dto.js';
 
 const TIPOS_MANUALES: TipoMovimiento[] = [
@@ -60,6 +61,15 @@ const MOVIMIENTO_SELECT = {
 } satisfies Prisma.MovimientoInventarioSelect;
 
 type MovimientoRow = Prisma.MovimientoInventarioGetPayload<{ select: typeof MOVIMIENTO_SELECT }>;
+
+export type FijarStockInput = ActualizarStockAdminDto & { idVariante: number };
+
+export interface StockFijadoDto {
+  idVariante: number;
+  stockActual: number;
+  stockMinimo: number;
+  stockMaximo: number | null;
+}
 
 function mapearStock(fila: StockRow): StockItemDto {
   return {
@@ -136,18 +146,11 @@ export class InventarioService {
 
     return this.prisma.$transaction(
       async (tx) => {
-        const locked = await tx.$queryRaw<{ id_variante: number }[]>(Prisma.sql`
-          SELECT id_variante FROM inventario
-          WHERE id_variante = ${dto.idVariante}
-          FOR UPDATE
-        `);
-        if (locked.length === 0) {
-          throw new BadRequestException(`La variante ${dto.idVariante} no tiene inventario.`);
-        }
-
-        const inventario = await tx.inventario.findUniqueOrThrow({
-          where: { idVariante: dto.idVariante },
-        });
+        const inventario = await this.bloquearInventario(
+          tx,
+          dto.idVariante,
+          new BadRequestException(`La variante ${dto.idVariante} no tiene inventario.`),
+        );
 
         const nuevo = inventario.stockActual + dto.cantidad;
         if (nuevo < 0) {
@@ -157,31 +160,142 @@ export class InventarioService {
           );
         }
 
-        const movimiento = await tx.movimientoInventario.create({
-          data: {
-            idVariante: dto.idVariante,
-            idUsuario,
-            tipo: dto.tipo,
-            cantidad: dto.cantidad,
-            stockAnterior: inventario.stockActual,
-            stockNuevo: nuevo,
-            motivo: dto.motivo ?? null,
-          },
+        const movimiento = await this.aplicarCambioInventario(tx, {
+          idVariante: dto.idVariante,
+          idUsuario,
+          tipo: dto.tipo,
+          cantidad: dto.cantidad,
+          stockAnterior: inventario.stockActual,
+          stockNuevo: nuevo,
+          motivo: dto.motivo ?? null,
+          crearMovimiento: true,
         });
-
-        await tx.inventario.update({
-          where: { idVariante: dto.idVariante },
-          data: { stockActual: nuevo },
-        });
-
-        const creado = await tx.movimientoInventario.findUniqueOrThrow({
-          where: { idMovimiento: movimiento.idMovimiento },
-          select: MOVIMIENTO_SELECT,
-        });
-        return mapearMovimiento(creado);
+        if (!movimiento) {
+          throw new Error('No se pudo registrar el movimiento de inventario.');
+        }
+        return movimiento;
       },
       { timeout: this.txTimeoutMs, maxWait: this.txMaxWaitMs },
     );
+  }
+
+  /**
+   * Sets absolute stock and limits. The inventory row is locked first, so a
+   * concurrent sale or manual movement cannot be overwritten by a stale read.
+   */
+  async fijarStock(idUsuario: number, dto: FijarStockInput): Promise<StockFijadoDto> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const inventario = await this.bloquearInventario(
+          tx,
+          dto.idVariante,
+          new NotFoundException(`La variante ${dto.idVariante} no tiene inventario.`),
+        );
+
+        const stockActual = dto.stockActual ?? inventario.stockActual;
+        const stockMinimo = dto.stockMinimo ?? inventario.stockMinimo;
+        const stockMaximo =
+          dto.stockMaximo === undefined ? inventario.stockMaximo : dto.stockMaximo;
+
+        if (stockActual < 0 || stockMinimo < 0 || (stockMaximo !== null && stockMaximo < 0)) {
+          throw new BadRequestException('El stock no puede ser negativo.');
+        }
+        if (stockMaximo !== null && stockMaximo < stockMinimo) {
+          throw new BadRequestException('El stock máximo no puede ser menor al mínimo.');
+        }
+
+        const delta = stockActual - inventario.stockActual;
+
+        await this.aplicarCambioInventario(tx, {
+          idVariante: dto.idVariante,
+          idUsuario,
+          tipo: TipoMovimiento.Ajuste,
+          cantidad: delta,
+          stockAnterior: inventario.stockActual,
+          stockNuevo: stockActual,
+          motivo: dto.motivo?.trim() || 'Ajuste de stock desde Admin',
+          stockMinimo,
+          stockMaximo,
+          crearMovimiento: delta !== 0,
+        });
+
+        return { idVariante: dto.idVariante, stockActual, stockMinimo, stockMaximo };
+      },
+      { timeout: this.txTimeoutMs, maxWait: this.txMaxWaitMs },
+    );
+  }
+
+  /**
+   * Locks an existing inventory row. Missing rows are not created: the caller
+   * decides whether that is a 400 (legacy) or 404 (admin contract).
+   */
+  private async bloquearInventario(
+    tx: Prisma.TransactionClient,
+    idVariante: number,
+    error: Error,
+  ): Promise<Inventario> {
+    const locked = await tx.$queryRaw<{ id_variante: number }[]>(Prisma.sql`
+      SELECT id_variante FROM inventario
+      WHERE id_variante = ${idVariante}
+      FOR UPDATE
+    `);
+    if (locked.length === 0) {
+      throw error;
+    }
+    return tx.inventario.findUniqueOrThrow({ where: { idVariante } });
+  }
+
+  /**
+   * Single write path for inventory changes: optional movement row plus the
+   * inventory update, always inside the caller's transaction.
+   */
+  private async aplicarCambioInventario(
+    tx: Prisma.TransactionClient,
+    params: {
+      idVariante: number;
+      idUsuario: number;
+      tipo: TipoMovimiento;
+      cantidad: number;
+      stockAnterior: number;
+      stockNuevo: number;
+      motivo?: string | null;
+      stockMinimo?: number;
+      stockMaximo?: number | null;
+      crearMovimiento: boolean;
+    },
+  ): Promise<MovimientoDto | null> {
+    let movimiento: MovimientoDto | null = null;
+
+    if (params.crearMovimiento) {
+      const creado = await tx.movimientoInventario.create({
+        data: {
+          idVariante: params.idVariante,
+          idUsuario: params.idUsuario,
+          tipo: params.tipo,
+          cantidad: params.cantidad,
+          stockAnterior: params.stockAnterior,
+          stockNuevo: params.stockNuevo,
+          motivo: params.motivo ?? null,
+        },
+      });
+
+      const fila = await tx.movimientoInventario.findUniqueOrThrow({
+        where: { idMovimiento: creado.idMovimiento },
+        select: MOVIMIENTO_SELECT,
+      });
+      movimiento = mapearMovimiento(fila);
+    }
+
+    await tx.inventario.update({
+      where: { idVariante: params.idVariante },
+      data: {
+        stockActual: params.stockNuevo,
+        ...(params.stockMinimo !== undefined ? { stockMinimo: params.stockMinimo } : {}),
+        ...(params.stockMaximo !== undefined ? { stockMaximo: params.stockMaximo } : {}),
+      },
+    });
+
+    return movimiento;
   }
 
   /** Paginated stock snapshot, one row per variant (flat, newest catalog data). */

@@ -1,6 +1,15 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import { RolUsuario } from '@prisma/client';
+import { RolUsuario, TipoMovimiento } from '@prisma/client';
 import { CurrentUser, type AuthUser } from '../../common/decorators/current-user.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
@@ -24,6 +33,13 @@ export class InventarioController {
   @Post('movimientos')
   @ApiCreatedResponse({ type: MovimientoDto })
   registrar(@CurrentUser() user: AuthUser, @Body() dto: MovimientoManualDto) {
+    const requiereAdmin =
+      dto.tipo === TipoMovimiento.Ajuste || dto.tipo === TipoMovimiento.Conteo;
+    if (requiereAdmin && user.role !== RolUsuario.ADMIN) {
+      throw new ForbiddenException(
+        'Solo un administrador puede registrar ajustes o conteos.',
+      );
+    }
     return this.inventarioService.registrarMovimientoManual(user.sub, dto);
   }
 
