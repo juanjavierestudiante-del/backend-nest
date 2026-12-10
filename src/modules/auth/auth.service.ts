@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -12,6 +17,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { ActualizarPerfilDto } from './dto/actualizar-perfil.dto.js';
 import { toUsuarioPublico, UsuarioPublicoDto } from './dto/usuario-publico.dto.js';
 import { PasswordService } from './password.service.js';
 import {
@@ -35,6 +41,11 @@ export interface AuthResult {
   usuario: UsuarioPublicoDto;
   accessToken: string;
   refreshToken: string;
+}
+
+export interface PerfilActualizado {
+  usuario: UsuarioPublicoDto;
+  accessToken: string;
 }
 
 const MENSAJE_CREDENCIALES = 'Credenciales inválidas';
@@ -130,6 +141,66 @@ export class AuthService {
       throw new UnauthorizedException(MENSAJE_CREDENCIALES);
     }
     return toUsuarioPublico(usuario);
+  }
+
+  /**
+   * Updates only the profile fields the client is allowed to change. Email,
+   * password, role, state and identifiers are intentionally not part of the
+   * DTO. The refresh cookie is left untouched; a fresh access token is issued
+   * so the frontend can keep its session in sync.
+   */
+  async actualizarPerfil(
+    idUsuario: number,
+    dto: ActualizarPerfilDto,
+  ): Promise<PerfilActualizado> {
+    if (dto.nombre === undefined && dto.apellido === undefined && dto.telefono === undefined) {
+      throw new BadRequestException('Debe enviar al menos un campo para actualizar.');
+    }
+
+    const usuario = await this.prisma.usuario.findUnique({ where: { id_usuario: idUsuario } });
+    if (!usuario || usuario.estado !== EstadoGenerico.Activo) {
+      throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+    }
+
+    const data: Prisma.UsuarioUpdateInput = {};
+    if (dto.nombre !== undefined) {
+      data.nombre = dto.nombre.trim();
+    }
+    if (dto.apellido !== undefined) {
+      data.apellido = dto.apellido?.trim() || null;
+    }
+
+    if (dto.telefono !== undefined) {
+      const telefono = dto.telefono;
+      const existente = await this.prisma.usuario.findUnique({ where: { telefono } });
+      if (existente && existente.id_usuario !== idUsuario) {
+        throw new ConflictException('Este número de teléfono ya está registrado.');
+      }
+      if (telefono !== usuario.telefono) {
+        data.telefono = telefono;
+        data.telefonoVerificado = false;
+      }
+    }
+
+    let actualizado = usuario;
+    if (Object.keys(data).length > 0) {
+      try {
+        actualizado = await this.prisma.usuario.update({
+          where: { id_usuario: idUsuario },
+          data,
+        });
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new ConflictException('Este número de teléfono ya está registrado.');
+        }
+        throw error;
+      }
+    }
+
+    return {
+      usuario: toUsuarioPublico(actualizado),
+      accessToken: this.issueAccessToken(actualizado),
+    };
   }
 
   /**

@@ -1,4 +1,4 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -18,7 +18,7 @@ import { formatRefreshToken, hashRefreshSecret } from './refresh-token.util.js';
 type CreateArgs = { data: Record<string, unknown> };
 
 interface PrismaMock {
-  usuario: { findUnique: jest.Mock; create: jest.Mock };
+  usuario: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
   authAccount: { create: jest.Mock };
   carrito: { create: jest.Mock };
   refreshToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
@@ -46,7 +46,7 @@ function makeUsuario(overrides: Partial<Usuario> = {}): Usuario {
 
 function makePrismaMock(): PrismaMock {
   const prisma: PrismaMock = {
-    usuario: { findUnique: jest.fn(), create: jest.fn() },
+    usuario: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     authAccount: { create: jest.fn() },
     carrito: { create: jest.fn() },
     refreshToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
@@ -55,6 +55,7 @@ function makePrismaMock(): PrismaMock {
   prisma.$transaction.mockImplementation((cb: (tx: PrismaMock) => unknown) => cb(prisma));
   prisma.carrito.create.mockResolvedValue({ idCarrito: 1, idUsuario: 1 });
   prisma.refreshToken.create.mockResolvedValue(makeRefreshToken({ id: 100 }));
+  prisma.usuario.update.mockResolvedValue(makeUsuario());
   return prisma;
 }
 
@@ -280,6 +281,180 @@ describe('AuthService', () => {
       prisma.usuario.findUnique.mockResolvedValue(null);
 
       await expect(service.me(999)).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+  });
+
+  describe('actualizarPerfil', () => {
+    it('updates the name and returns a fresh access token', async () => {
+      const { service, prisma, jwt } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.usuario.update.mockResolvedValue(makeUsuario({ nombre: 'Ana María' }));
+
+      const result = await service.actualizarPerfil(1, { nombre: '  Ana María  ' });
+
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { nombre: 'Ana María' },
+      });
+      expect(result.usuario.nombre).toBe('Ana María');
+      expect(result.accessToken).toBe('access-token');
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: 1, email: 'ana@example.com', role: RolUsuario.CLIENTE }),
+      );
+    });
+
+    it('updates a non-empty last name', async () => {
+      const { service, prisma } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.usuario.update.mockResolvedValue(makeUsuario({ apellido: 'Gómez' }));
+
+      const result = await service.actualizarPerfil(1, { apellido: '  Gómez  ' });
+
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { apellido: 'Gómez' },
+      });
+      expect(result.usuario.apellido).toBe('Gómez');
+    });
+
+    it('clears the last name with null or an empty string', async () => {
+      const conNull = setup();
+      conNull.prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      conNull.prisma.usuario.update.mockResolvedValue(makeUsuario({ apellido: null }));
+      await conNull.service.actualizarPerfil(1, { apellido: null });
+      expect(conNull.prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { apellido: null },
+      });
+
+      const vacio = setup();
+      vacio.prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      vacio.prisma.usuario.update.mockResolvedValue(makeUsuario({ apellido: null }));
+      await vacio.service.actualizarPerfil(1, { apellido: '   ' });
+      expect(vacio.prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { apellido: null },
+      });
+    });
+
+    it('updates the phone and invalidates its verification', async () => {
+      const { service, prisma } = setup();
+      const actual = makeUsuario({ telefono: '+59170012345', telefonoVerificado: true });
+      prisma.usuario.findUnique
+        .mockResolvedValueOnce(actual)
+        .mockResolvedValueOnce(null);
+      prisma.usuario.update.mockResolvedValue({
+        ...actual,
+        telefono: '+59170099999',
+        telefonoVerificado: false,
+      });
+
+      const result = await service.actualizarPerfil(1, { telefono: '+59170099999' });
+
+      expect(prisma.usuario.findUnique).toHaveBeenNthCalledWith(2, {
+        where: { telefono: '+59170099999' },
+      });
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 1 },
+        data: { telefono: '+59170099999', telefonoVerificado: false },
+      });
+      expect(result.usuario.telefono).toBe('+59170099999');
+      expect(result.usuario.telefonoVerificado).toBe(false);
+    });
+
+    it('keeps the verification when the normalized phone does not change', async () => {
+      const { service, prisma } = setup();
+      const actual = makeUsuario({ telefono: '+59170012345', telefonoVerificado: true });
+      prisma.usuario.findUnique.mockResolvedValue(actual);
+
+      const result = await service.actualizarPerfil(1, { telefono: '+59170012345' });
+
+      expect(prisma.usuario.update).not.toHaveBeenCalled();
+      expect(result.usuario.telefonoVerificado).toBe(true);
+    });
+
+    it('returns 409 when the phone belongs to another user', async () => {
+      const { service, prisma } = setup();
+      prisma.usuario.findUnique
+        .mockResolvedValueOnce(makeUsuario())
+        .mockResolvedValueOnce(makeUsuario({ id_usuario: 2, telefono: '+59170099999' }));
+
+      await expect(
+        service.actualizarPerfil(1, { telefono: '+59170099999' }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.usuario.update).not.toHaveBeenCalled();
+    });
+
+    it('returns 409 on a P2002 race condition', async () => {
+      const { service, prisma } = setup();
+      prisma.usuario.findUnique
+        .mockResolvedValueOnce(makeUsuario())
+        .mockResolvedValueOnce(null);
+      prisma.usuario.update.mockRejectedValue(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      await expect(
+        service.actualizarPerfil(1, { telefono: '+59170099999' }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rejects an empty body before touching the database', async () => {
+      const { service, prisma } = setup();
+
+      await expect(service.actualizarPerfil(1, {})).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.usuario.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown or inactive user', async () => {
+      const unknown = setup();
+      unknown.prisma.usuario.findUnique.mockResolvedValue(null);
+      await expect(
+        unknown.service.actualizarPerfil(999, { nombre: 'Ana' }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      const inactive = setup();
+      inactive.prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ estado: EstadoGenerico.Inactivo }),
+      );
+      await expect(
+        inactive.service.actualizarPerfil(1, { nombre: 'Ana' }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('returns the public user and never touches refresh tokens or the cookie', async () => {
+      const { service, prisma } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.usuario.update.mockResolvedValue(makeUsuario({ nombre: 'Ana María' }));
+
+      const result = await service.actualizarPerfil(1, { nombre: 'Ana María' });
+
+      expect(result.usuario).not.toHaveProperty('password');
+      expect(result.usuario).not.toHaveProperty('tokenHash');
+      expect(result).not.toHaveProperty('refreshToken');
+      expect(JSON.stringify(result.usuario)).not.toContain('$argon2');
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('does not update fields that were not sent', async () => {
+      const { service, prisma } = setup();
+      prisma.usuario.findUnique.mockResolvedValue(makeUsuario());
+      prisma.usuario.update.mockResolvedValue(makeUsuario({ nombre: 'Ana María' }));
+
+      await service.actualizarPerfil(1, { nombre: 'Ana María' });
+
+      const updateArgs = prisma.usuario.update.mock.calls[0][0] as {
+        data: Record<string, unknown>;
+      };
+      expect(updateArgs.data).toEqual({ nombre: 'Ana María' });
+      expect(updateArgs.data).not.toHaveProperty('email');
+      expect(updateArgs.data).not.toHaveProperty('rol');
+      expect(updateArgs.data).not.toHaveProperty('estado');
+      expect(updateArgs.data).not.toHaveProperty('password');
     });
   });
 

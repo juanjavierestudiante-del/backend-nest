@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Req,
   Res,
@@ -20,6 +21,7 @@ import { authThrottleLimit, AUTH_THROTTLE_TTL_MS } from './auth-throttle.js';
 import { AuthService, type AuthResult } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { ActualizarPerfilDto } from './dto/actualizar-perfil.dto.js';
 import {
   clearRefreshCookie,
   readRefreshCookieSettings,
@@ -94,6 +96,12 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() user: AuthUser) {
     return this.authService.me(user.sub);
+  }
+
+  @ApiBearerAuth()
+  @Patch('profile')
+  actualizarPerfil(@CurrentUser() user: AuthUser, @Body() dto: ActualizarPerfilDto) {
+    return this.authService.actualizarPerfil(user.sub, dto);
   }
 
   /** Body never carries refresh material; the refresh token travels in the cookie. */
