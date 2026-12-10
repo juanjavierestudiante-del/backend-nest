@@ -18,6 +18,7 @@ import { EntregaModule } from './modules/entrega/entrega.module.js';
 import { ProductosModule } from './modules/productos/productos.module.js';
 import { CatalogoModule } from './modules/catalogo/catalogo.module.js';
 import { ImagenesModule } from './modules/imagenes/imagenes.module.js';
+import { HealthModule } from './modules/health/health.module.js';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 
@@ -54,6 +55,7 @@ import { RolesGuard } from './common/guards/roles.guard.js';
     ProductosModule,
     CatalogoModule,
     ImagenesModule,
+    HealthModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
