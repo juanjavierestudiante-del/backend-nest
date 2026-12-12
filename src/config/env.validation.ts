@@ -9,6 +9,7 @@ import {
   IsUrl,
   Matches,
   Max,
+  MaxLength,
   Min,
   validateSync,
 } from 'class-validator';
@@ -79,6 +80,20 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsIn(['lax', 'strict', 'none'])
   COOKIE_SAMESITE?: 'lax' | 'strict' | 'none';
+
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @IsOptional()
+  @IsString()
+  @MaxLength(100, {
+    message: 'COOKIE_PATH must be at most 100 characters',
+  })
+  @Matches(/^(?!.*(?:^|\/)\.{1,2}(?:\/|$))\/(?!\/)(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]*$/, {
+    message:
+      'COOKIE_PATH must be an absolute path without ";", "?", "#", "\\", "//", "." or ".." segments, spaces or control characters',
+  })
+  COOKIE_PATH?: string;
 
   @IsOptional()
   @Type(() => Number)

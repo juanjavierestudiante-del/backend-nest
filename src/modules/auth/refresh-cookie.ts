@@ -9,6 +9,7 @@ export interface RefreshCookieSettings {
   maxAgeMs: number;
   secure: boolean;
   sameSite: 'lax' | 'strict' | 'none';
+  path: string;
 }
 
 /**
@@ -20,7 +21,8 @@ export function readRefreshCookieSettings(config: ConfigService): RefreshCookieS
   const secure = secureValue === true || secureValue === 'true';
   const sameSite = (config.get<string>('COOKIE_SAMESITE', 'lax') ?? 'lax') as 'lax' | 'strict' | 'none';
   const maxAgeMs = durationToMs(config.get<string>('JWT_REFRESH_EXPIRES_IN'), DEFAULT_REFRESH_TTL_MS);
-  return { maxAgeMs, secure, sameSite };
+  const path = (config.get<string>('COOKIE_PATH', REFRESH_COOKIE_PATH) ?? '').trim() || REFRESH_COOKIE_PATH;
+  return { maxAgeMs, secure, sameSite, path };
 }
 
 function baseOptions(settings: RefreshCookieSettings): CookieOptions {
@@ -28,7 +30,7 @@ function baseOptions(settings: RefreshCookieSettings): CookieOptions {
     httpOnly: true,
     secure: settings.secure,
     sameSite: settings.sameSite,
-    path: REFRESH_COOKIE_PATH,
+    path: settings.path,
   };
 }
 

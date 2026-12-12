@@ -47,9 +47,11 @@ Controlador: `src/modules/auth/auth.controller.ts`
 `UsuarioPublicoDto` no incluye `passwordHash`, tokens ni datos internos. Tampoco
 expone `avatarUrl` en el contrato actual.
 
-La cookie de refresh se llama `refresh_token`, es `HttpOnly`, usa `path=/auth`
-y los atributos `Secure`/`SameSite` definidos por `COOKIE_SECURE` y
-`COOKIE_SAMESITE`. El body nunca transporta el refresh token.
+La cookie de refresh se llama `refresh_token`, es `HttpOnly`, usa el path
+definido por `COOKIE_PATH` (por defecto `/auth`; con el Rewrite `/api/*` de
+Render debe ser `/api/auth`) y los atributos `Secure`/`SameSite` definidos por
+`COOKIE_SECURE` y `COOKIE_SAMESITE`. El body nunca transporta el refresh token.
+Las respuestas de `/auth/*` incluyen `Cache-Control: no-store`.
 
 ### `POST /auth/register`
 

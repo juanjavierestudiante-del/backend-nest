@@ -10,6 +10,7 @@ import {
   Req,
   Res,
   UnauthorizedException,
+  UseInterceptors,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -22,6 +23,7 @@ import { AuthService, type AuthResult } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { ActualizarPerfilDto } from './dto/actualizar-perfil.dto.js';
+import { NoStoreCacheInterceptor } from './no-store-cache.interceptor.js';
 import {
   clearRefreshCookie,
   readRefreshCookieSettings,
@@ -34,6 +36,7 @@ const MENSAJE_CREDENCIALES = 'Credenciales inválidas';
 
 @ApiTags('auth')
 @Controller('auth')
+@UseInterceptors(NoStoreCacheInterceptor)
 export class AuthController {
   private readonly frontendUrl: string;
   private readonly cookieSettings: RefreshCookieSettings;

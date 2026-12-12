@@ -53,15 +53,46 @@ describe('refresh cookie', () => {
     expect(clearOptions).not.toHaveProperty('maxAge');
   });
 
-  it('reads secure/sameSite/maxAge from the environment', () => {
+  it('reads secure/sameSite/maxAge/path from the environment', () => {
     const insecure = readRefreshCookieSettings(
       makeConfig({ COOKIE_SECURE: false, COOKIE_SAMESITE: 'lax', JWT_REFRESH_EXPIRES_IN: '12h' }),
     );
-    expect(insecure).toEqual({ secure: false, sameSite: 'lax', maxAgeMs: 12 * 3_600_000 });
+    expect(insecure).toEqual({
+      secure: false,
+      sameSite: 'lax',
+      maxAgeMs: 12 * 3_600_000,
+      path: REFRESH_COOKIE_PATH,
+    });
 
     const defaults = readRefreshCookieSettings(makeConfig({}));
     expect(defaults.secure).toBe(false);
     expect(defaults.sameSite).toBe('lax');
     expect(defaults.maxAgeMs).toBe(7 * 86_400_000);
+    expect(defaults.path).toBe(REFRESH_COOKIE_PATH);
+
+    const emptyPath = readRefreshCookieSettings(makeConfig({ COOKIE_PATH: '  ' }));
+    expect(emptyPath.path).toBe(REFRESH_COOKIE_PATH);
+  });
+
+  it('uses COOKIE_PATH when provided and clears with the same path', () => {
+    const res = makeResponse();
+    const settings = readRefreshCookieSettings(
+      makeConfig({
+        COOKIE_SECURE: 'true',
+        COOKIE_SAMESITE: 'lax',
+        JWT_REFRESH_EXPIRES_IN: '7d',
+        COOKIE_PATH: '/api/auth',
+      }),
+    );
+
+    setRefreshCookie(res as unknown as Response, '42.secret', settings);
+    clearRefreshCookie(res as unknown as Response, settings);
+
+    const cookieOptions = res.cookie.mock.calls[0][2] as Record<string, unknown>;
+    const clearOptions = res.clearCookie.mock.calls[0][1] as Record<string, unknown>;
+
+    expect(cookieOptions.path).toBe('/api/auth');
+    expect(clearOptions.path).toBe('/api/auth');
+    expect(clearOptions.path).toBe(cookieOptions.path);
   });
 });

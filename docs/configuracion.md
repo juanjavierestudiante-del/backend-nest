@@ -22,6 +22,7 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 | `JWT_REFRESH_EXPIRES_IN` | No | `7d` | Tiempo de vida del Refresh Token (cookie httpOnly). Formato `7d`, `24h`. Si no se define, el valor por defecto es `7d`. |
 | `COOKIE_SECURE` | No | `false` | Indica si la cookie de refresh token requiere flag `Secure` (HTTPS). Debe ser `false` en desarrollo local y `true` en producción. |
 | `COOKIE_SAMESITE` | No | `lax` | Política `SameSite` para la cookie de refresco (`lax`, `strict`, `none`). Regla estricta: `none` requiere obligatoriamente `COOKIE_SECURE=true`. |
+| `COOKIE_PATH` | No | `/auth` | Path de la cookie de refresh. Debe empezar por `/`. En producción con Rewrite `/api/*` usar `/api/auth`; con llamadas directas a la API, `/auth`. |
 | `TRUST_PROXY` | No | `1` | Número de saltos de proxy inverso de confianza (útil en plataformas como Render o balanceadores). Permite a `ThrottlerGuard` y Express obtener la IP real del cliente desde `X-Forwarded-For`. |
 | `AUTH_THROTTLE_LIMIT` | No | `10` | Límite máximo de peticiones por cliente en una ventana de 15 minutos para `/auth/login` y `/auth/refresh`. Si no se define, usa `10`. |
 | `PRISMA_TX_TIMEOUT_MS` | No | `5000` | Tiempo máximo de espera en milisegundos para una transacción interactiva de Prisma antes de abortar por timeout. Si no se define, usa `5000` (5 segundos). |
@@ -36,7 +37,7 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 ### Clasificación por uso
 
 - **Runtime obligatorias:** `DATABASE_URL`, `DIRECT_URL`, `FRONTEND_URL`, `JWT_SECRET`. `DIRECT_URL` es obligatoria para arrancar (la valida `validateEnv`) y para el build (`prisma.config.ts` la lee en `prisma generate`), aunque las migraciones también la usen.
-- **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
+- **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_PATH`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
 - **Solo migraciones/CLI (además de runtime):** `DIRECT_URL`.
 - **Solo seed:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
 - **Sin consumidor actual:** `REDIS_URL` no se usa en el código; puede eliminarse de los `.env` locales cuando se confirme que no hay otra herramienta que la lea.
@@ -63,9 +64,9 @@ El proyecto no utiliza un PostgreSQL local: la base de datos se aloja en **Neon 
 
 ## Modos de Cookies por Entorno
 
-La cookie que almacena el `refreshToken` se emite con `HttpOnly`, `path=/auth`
-y `maxAge` derivado de `JWT_REFRESH_EXPIRES_IN`. `Secure` y `SameSite` se
-configuran por entorno:
+La cookie que almacena el `refreshToken` se emite con `HttpOnly`, el `path`
+definido por `COOKIE_PATH` (por defecto `/auth`) y `maxAge` derivado de
+`JWT_REFRESH_EXPIRES_IN`. `Secure` y `SameSite` se configuran por entorno:
 
 | Escenario | `COOKIE_SECURE` | `COOKIE_SAMESITE` | Requisito |
 | --- | --- | --- | --- |
@@ -79,12 +80,23 @@ configuran por entorno:
 > `SameSite` explícito, `JWT_SECRET` de al menos 32 caracteres y un
 > `FRONTEND_URL` que no sea localhost.
 
-**Decisión pendiente:** los dominios definitivos de Render no están definidos en
-el repositorio. No se debe elegir `lax` o `none` por conveniencia: primero hay
-que confirmar si frontend y backend comparten dominio registrable. En
-`*.onrender.com` cada subdominio es un sitio distinto a efectos de cookies, por
-lo que `SameSite=None; Secure` sería el escenario probable, con prueba real en
-Safari/iOS antes de lanzar.
+`COOKIE_PATH` debe coincidir con el path público por el que el navegador envía
+la petición:
+
+- Llamadas directas a la API: `/auth`.
+- Rewrite `/api/*` del Static Site de Render hacia el backend: `/api/auth`.
+  En ese caso el frontend usa `VITE_API_URL=/api`, todo queda en el mismo origen
+  y `COOKIE_SAMESITE=lax` es suficiente.
+
+`COOKIE_PATH` solo admite rutas absolutas de hasta 100 caracteres con segmentos
+`[A-Za-z0-9._~-]`. Se rechazan `;`, `?`, `#`, `\`, `//`, los segmentos `.` y
+`..`, los espacios y los caracteres de control.
+
+En `*.onrender.com` cada subdominio es un sitio distinto a efectos de cookies,
+porque `onrender.com` está en la Public Suffix List. Por eso la opción
+recomendada es el Rewrite same-origin; la alternativa cross-site
+`SameSite=None; Secure` depende de cookies de terceros y puede fallar en
+Safari/iOS.
 
 ---
 

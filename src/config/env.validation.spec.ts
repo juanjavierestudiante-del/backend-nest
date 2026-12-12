@@ -61,6 +61,29 @@ describe('validateEnv', () => {
     expect(env.COOKIE_SECURE).toBe(true);
   });
 
+  it('accepts the valid COOKIE_PATH values', () => {
+    expect(validateEnv({ ...base, COOKIE_PATH: '/auth' }).COOKIE_PATH).toBe('/auth');
+    expect(validateEnv({ ...base, COOKIE_PATH: '/api/auth' }).COOKIE_PATH).toBe('/api/auth');
+    expect(validateEnv({ ...base, COOKIE_PATH: '' }).COOKIE_PATH).toBeUndefined();
+  });
+
+  it.each([
+    ['no leading slash', 'api/auth'],
+    ['semicolon', '/api/auth;foo'],
+    ['question mark', '/api/auth?x=1'],
+    ['hash', '/api/auth#frag'],
+    ['backslash', '/api\\auth'],
+    ['double slash', '/api//auth'],
+    ['dot segment', '/api/./auth'],
+    ['dot-dot segment', '/api/../auth'],
+    ['space', '/api auth'],
+    ['trailing space', '/api/auth '],
+    ['control character', '/api/auth\u0000'],
+    ['too long', `/${'a'.repeat(100)}`],
+  ])('rejects a COOKIE_PATH with %s', (_case, cookiePath) => {
+    expect(() => validateEnv({ ...base, COOKIE_PATH: cookiePath })).toThrow(/COOKIE_PATH/);
+  });
+
   it('accepts valid JWT durations', () => {
     const env = validateEnv({
       ...base,

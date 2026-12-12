@@ -42,6 +42,7 @@ validar una imagen específica.
 | `FRONTEND_URL` | Sí | Origen exacto del frontend | Sin barra final ni comodines. |
 | `COOKIE_SECURE` | Sí | `true` | Obligatorio en producción. |
 | `COOKIE_SAMESITE` | Sí | `lax` o `none` según dominios | `none` exige `Secure=true`. |
+| `COOKIE_PATH` | Sí si se usa Rewrite | `/api/auth` | Con el Rewrite `/api/*` del Static Site. Usar `/auth` solo si el navegador llama directamente a `https://<backend>.onrender.com/auth/*`. |
 | `TRUST_PROXY` | Sí | `1` | Render está detrás de proxy. |
 | `AUTH_THROTTLE_LIMIT` | No | `10` o el valor aprobado | Ventana de 15 minutos para login/refresh. |
 | `PRISMA_TX_TIMEOUT_MS` | No | `5000` (default) o el valor aprobado | Límite de transacciones. |
@@ -85,10 +86,33 @@ servicio.
 El backend usa un origen exacto (`FRONTEND_URL`) con credenciales. No se debe
 usar `*`.
 
-- Si frontend y backend comparten dominio registrable, `SameSite=Lax`.
-- Si están en subdominios distintos de `onrender.com`, se comportan como sitios
-  distintos: `SameSite=None; Secure`.
-- Antes de elegir, confirmar los dominios definitivos y probar el refresh en
-  Safari/iOS.
+### Esquema recomendado: mismo origen con Rewrite
+
+Static Site:
+
+| Source | Destination | Action |
+| --- | --- | --- |
+| `/api/*` | `https://<backend>.onrender.com/*` | Rewrite |
+| `/*` | `/index.html` | Rewrite |
+
+Frontend: `VITE_API_URL=/api`.
+
+Backend:
+
+```env
+COOKIE_SECURE=true
+COOKIE_SAMESITE=lax
+COOKIE_PATH=/api/auth
+```
+
+Con este esquema el navegador considera la API same-origin, la cookie es
+first-party y no depende de cookies de terceros.
+
+`COOKIE_PATH=/auth` es solo para llamadas directas a la API
+(`https://<backend>.onrender.com/auth/*`); no coincide con las rutas públicas
+`/api/auth/*` del Rewrite.
+
+No configurar `Domain` ni `Domain=.onrender.com`: `onrender.com` es un sufijo
+público y la cookie debe ser host-only.
 
 Ver `docs/configuracion.md` para la matriz completa.

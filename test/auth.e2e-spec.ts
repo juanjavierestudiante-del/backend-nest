@@ -53,6 +53,7 @@ describeDb('Auth HTTP (e2e)', () => {
   let http: ReturnType<typeof request>;
   let prisma: PrismaService;
   let token = '';
+  let expectedCookiePath = '/api/auth';
 
   const sufijo = Math.floor(Math.random() * 1e8)
     .toString()
@@ -68,6 +69,10 @@ describeDb('Auth HTTP (e2e)', () => {
     process.env.NODE_ENV = 'test';
     process.env.FRONTEND_URL = process.env.FRONTEND_URL ?? 'http://localhost:5173';
     process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'e2e-secret';
+    // E2E defaults to the production Rewrite path; set COOKIE_PATH=/auth to test direct API calls.
+    const configuredCookiePath = process.env.COOKIE_PATH?.trim() || '/api/auth';
+    process.env.COOKIE_PATH = configuredCookiePath;
+    expectedCookiePath = configuredCookiePath;
 
     const { AppModule } = await import('../src/app.module.js');
     const moduleRef = await Test.createTestingModule({
@@ -124,6 +129,7 @@ describeDb('Auth HTTP (e2e)', () => {
     const res = await http.post('/auth/login').send({ email, password: 'Password1' });
     expect(res.status).toBe(200);
     expect(res.body.usuario.rol).toBe(RolUsuario.CLIENTE);
+    expect(res.headers['cache-control']).toBe('no-store');
     token = res.body.accessToken as string;
     expect(token.length).toBeGreaterThan(0);
   });
@@ -143,6 +149,16 @@ describeDb('Auth HTTP (e2e)', () => {
     expect(res.status).toBe(200);
     expect(res.body.email).toBe(email);
     expect(res.body).not.toHaveProperty('password');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  it('returns Cache-Control: no-store on PATCH /auth/profile', async () => {
+    const res = await http
+      .patch('/auth/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ nombre: 'E2E Updated' });
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
   });
 
   it('rejects a CLIENTE on an ADMIN-only route (403)', async () => {
@@ -180,9 +196,9 @@ describeDb('Auth HTTP (e2e)', () => {
       cookie = cookiePair(rawCookie);
     });
 
-    it('sets the refresh cookie httpOnly, path=/auth and without Domain', () => {
+    it(`sets the refresh cookie with Path=${expectedCookiePath}, HttpOnly and without Domain`, () => {
       expect(rawCookie).toContain('HttpOnly');
-      expect(rawCookie).toContain('Path=/auth');
+      expect(rawCookie).toContain(`Path=${expectedCookiePath}`);
       expect(rawCookie.toLowerCase()).not.toContain('domain=');
       expect(cookie).toMatch(/^refresh_token=\d+\.[\w-]+$/);
     });
@@ -190,10 +206,13 @@ describeDb('Auth HTTP (e2e)', () => {
     it('rotates the cookie on refresh and never returns refresh material', async () => {
       const res = await http.post('/auth/refresh').set('Cookie', cookie);
       expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      const rotated = findRefreshCookie(res);
+      expect(rotated).toContain(`Path=${expectedCookiePath}`);
       expect(res.body.accessToken).toEqual(expect.any(String));
       expect(res.body).not.toHaveProperty('refreshToken');
       expect(res.body).not.toHaveProperty('tokenHash');
-      expect(cookiePair(findRefreshCookie(res))).not.toBe(cookie);
+      expect(cookiePair(rotated)).not.toBe(cookie);
     });
 
     it('rejects the rotated (old) cookie afterwards', async () => {
@@ -204,7 +223,10 @@ describeDb('Auth HTTP (e2e)', () => {
     it('rejects refresh without a cookie and clears it', async () => {
       const res = await http.post('/auth/refresh');
       expect(res.status).toBe(401);
-      expect(cookiePair(findRefreshCookie(res))).toBe('refresh_token=');
+      expect(res.headers['cache-control']).toBe('no-store');
+      const cleared = findRefreshCookie(res);
+      expect(cleared).toContain(`Path=${expectedCookiePath}`);
+      expect(cookiePair(cleared)).toBe('refresh_token=');
     });
 
     it('lets only one of two simultaneous refreshes win', async () => {
@@ -255,10 +277,14 @@ describeDb('Auth HTTP (e2e)', () => {
     it('logout is idempotent, returns 204 and always clears the cookie', async () => {
       const first = await http.post('/auth/logout').set('Cookie', cookie);
       expect(first.status).toBe(204);
-      expect(cookiePair(findRefreshCookie(first))).toBe('refresh_token=');
+      expect(first.headers['cache-control']).toBe('no-store');
+      const cleared = findRefreshCookie(first);
+      expect(cleared).toContain(`Path=${expectedCookiePath}`);
+      expect(cookiePair(cleared)).toBe('refresh_token=');
 
       const second = await http.post('/auth/logout').set('Cookie', cookie);
       expect(second.status).toBe(204);
+      expect(second.headers['cache-control']).toBe('no-store');
     });
 
     it('rejects logout from a foreign Origin (403)', async () => {
