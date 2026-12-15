@@ -22,6 +22,62 @@ describe('validateEnv', () => {
     expect(env.DATABASE_URL).toBe(base.DATABASE_URL);
     expect(env.DIRECT_URL).toBe(base.DIRECT_URL);
     expect(env.FRONTEND_URL).toBe(base.FRONTEND_URL);
+    expect(env.IMPORTADOR_ENABLED).toBe(false);
+  });
+
+  it('accepts exact true/false for IMPORTADOR_ENABLED', () => {
+    expect(validateEnv({ ...base, IMPORTADOR_ENABLED: 'true' }).IMPORTADOR_ENABLED).toBe(true);
+    expect(validateEnv({ ...base, IMPORTADOR_ENABLED: 'false' }).IMPORTADOR_ENABLED).toBe(false);
+  });
+
+  it.each(['1', '0', 'yes', 'no', 'maybe', '', 'TRUE'])(
+    'rejects IMPORTADOR_ENABLED=%s',
+    (value) => {
+      expect(() => validateEnv({ ...base, IMPORTADOR_ENABLED: value })).toThrow(
+        /IMPORTADOR_ENABLED must be exactly/,
+      );
+    },
+  );
+
+  it('rejects enabling the importer in production', () => {
+    expect(() =>
+      validateEnv({ ...prodBase, IMPORTADOR_ENABLED: 'true' }),
+    ).toThrow(/IMPORTADOR_ENABLED cannot be true in production/);
+    expect(validateEnv({ ...prodBase, IMPORTADOR_ENABLED: 'false' }).IMPORTADOR_ENABLED).toBe(
+      false,
+    );
+  });
+
+  it('accepts a loopback OPENCODE_BASE_URL and rejects non-loopback URLs', () => {
+    expect(
+      validateEnv({
+        ...base,
+        IMPORTADOR_ENABLED: 'true',
+        OPENCODE_BASE_URL: 'http://127.0.0.1:4097',
+      }).OPENCODE_BASE_URL,
+    ).toBe('http://127.0.0.1:4097');
+    expect(
+      validateEnv({
+        ...base,
+        IMPORTADOR_ENABLED: 'true',
+        OPENCODE_BASE_URL: 'http://localhost:4097',
+      }).OPENCODE_BASE_URL,
+    ).toBe('http://localhost:4097');
+
+    for (const url of [
+      'http://192.168.1.50:4097',
+      'https://opencode.example.com',
+      'http://localhost.evil.com:4097',
+      'http://user:pass@localhost:4097',
+    ]) {
+      expect(() =>
+        validateEnv({
+          ...base,
+          IMPORTADOR_ENABLED: 'true',
+          OPENCODE_BASE_URL: url,
+        }),
+      ).toThrow(/OPENCODE_BASE_URL/);
+    }
   });
 
   it('throws when DATABASE_URL is missing', () => {

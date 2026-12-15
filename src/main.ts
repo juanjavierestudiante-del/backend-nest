@@ -31,9 +31,12 @@ async function bootstrap(): Promise<void> {
   const instanceId = randomUUID();
   app.get(Logger).log({ instanceId }, 'Bootstrap complete');
 
-  // Explicit host: Render requires the service to bind to 0.0.0.0.
-  await app.listen(port, '0.0.0.0');
-  app.get(Logger).log(`Listening on :${port}`);
+  // Explicit host: Render requires the service to bind to 0.0.0.0. Locally we
+  // default to loopback so the personal importer is not exposed to the LAN.
+  const host =
+    config.get<string>('BIND_HOST') ?? (env === 'production' ? '0.0.0.0' : '127.0.0.1');
+  await app.listen(port, host);
+  app.get(Logger).log(`Listening on ${host}:${port}`);
 }
 
 void bootstrap().catch((error: unknown) => {

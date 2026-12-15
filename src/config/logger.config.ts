@@ -7,6 +7,9 @@ export const PINO_REDACT_PATHS = [
   'req.headers.cookie',
   'res.headers["set-cookie"]',
   'req.body.password',
+  'req.headers["x-opencode-password"]',
   '*.password',
+  '*.opencodePassword',
   'password',
+  'opencodePassword',
 ];

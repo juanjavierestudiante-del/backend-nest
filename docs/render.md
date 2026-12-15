@@ -30,6 +30,16 @@ No hay `Dockerfile` en el backend; la estrategia prevista es el runtime Node
 nativo de Render. Si más adelante se decide usar Docker, habrá que crear y
 validar una imagen específica.
 
+## Importador personal
+
+No configurar `IMPORTADOR_ENABLED` en Render. Su valor predeterminado es
+`false`; solo el literal `true` activa el importador y, además, el arranque se
+rechaza si `NODE_ENV=production` e `IMPORTADOR_ENABLED=true`.
+
+Sin la variable, `ImportadorModule` no se registra, no se inicia OpenCode, no se
+crea `data/import-drafts` y `/admin/importador/*` responde 404. El build y el
+start de Render no cambian.
+
 ## Variables de entorno
 
 | Variable | Runtime | Producción | Notas |

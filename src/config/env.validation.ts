@@ -13,6 +13,7 @@ import {
   Min,
   validateSync,
 } from 'class-validator';
+import { assertLoopbackOpenCodeUrl } from './opencode-url.js';
 
 // Durations accepted by jsonwebtoken / the refresh-cookie helper: 15m, 7d, 12h, 30s…
 const FORMATO_DURACION = /^\d+(s|m|h|d)$/;
@@ -34,6 +35,10 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsIn(['development', 'test', 'production'])
   NODE_ENV?: 'development' | 'test' | 'production';
+
+  @IsOptional()
+  @IsString()
+  BIND_HOST?: string;
 
   // Exact frontend origin (no wildcards); used for CORS and cookie trust.
   @Transform(({ value }) => (typeof value === 'string' ? value.replace(/\/+$/, '') : value))
@@ -134,12 +139,85 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsString()
   CLOUDINARY_API_SECRET?: string;
+
+  // Importador personal de catálogo. Solo se activa con el literal exacto "true".
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return value;
+  })
+  @IsBoolean({ message: 'IMPORTADOR_ENABLED must be exactly "true" or "false".' })
+  IMPORTADOR_ENABLED?: boolean;
+
+  @IsOptional()
+  @IsString()
+  IMPORTADOR_DATA_DIR?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_BASE_URL?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_PASSWORD?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_PASSWORD_FILE?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => toBoolean(value))
+  @IsBoolean()
+  OPENCODE_MANAGED?: boolean;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_WORKSPACE?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_AGENT?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_MODEL?: string;
+
+  @IsOptional()
+  @IsString()
+  OPENCODE_BIN?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  OPENCODE_PORT?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1_000)
+  OPENCODE_START_TIMEOUT_MS?: number;
+}
+
+function toBoolean(value: unknown): unknown {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  return value;
 }
 
 export function validateEnv(config: Record<string, unknown>): EnvironmentVariables {
   const validated = plainToInstance(EnvironmentVariables, config);
   const errors = validateSync(validated, { skipMissingProperties: false });
   if (errors.length > 0) {
+    if (errors.some((error) => error.property === 'IMPORTADOR_ENABLED')) {
+      throw new Error(
+        'Invalid environment variables: IMPORTADOR_ENABLED must be exactly "true" or "false".',
+      );
+    }
     throw new Error(`Invalid environment variables: ${errors.toString()}`);
   }
 
@@ -169,6 +247,25 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
     if (validated.COOKIE_SAMESITE === undefined) {
       throw new Error(
         'Invalid environment variables: COOKIE_SAMESITE must be explicitly set in production',
+      );
+    }
+  }
+
+  // The importer is a local-only tool. It must never be enabled in production,
+  // even if someone accidentally sets the flag in the hosting environment.
+  validated.IMPORTADOR_ENABLED = validated.IMPORTADOR_ENABLED ?? false;
+  if (validated.NODE_ENV === 'production' && validated.IMPORTADOR_ENABLED) {
+    throw new Error(
+      'Invalid environment variables: IMPORTADOR_ENABLED cannot be true in production',
+    );
+  }
+
+  if (validated.IMPORTADOR_ENABLED && validated.OPENCODE_BASE_URL) {
+    try {
+      assertLoopbackOpenCodeUrl(validated.OPENCODE_BASE_URL);
+    } catch (error) {
+      throw new Error(
+        `Invalid environment variables: ${error instanceof Error ? error.message : 'OPENCODE_BASE_URL is invalid'}`,
       );
     }
   }
