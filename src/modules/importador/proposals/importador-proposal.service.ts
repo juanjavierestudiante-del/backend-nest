@@ -184,11 +184,15 @@ export class ImportadorProposalService {
     };
   }
 
+  async buildCatalogContext(): Promise<string> {
+    return this.catalog.buildPromptContext();
+  }
+
   async buildGenerationPrompt(
     draft: ImportadorDraft,
     mode: 'generate' | 'retry',
   ): Promise<string> {
-    const catalogContext = await this.catalog.buildPromptContext();
+    const catalogContext = await this.buildCatalogContext();
     const decisionSummary = summarizeDecisions(draft.structuredProposal);
     const recent = draft.messages
       .slice(-6)

@@ -194,6 +194,24 @@ se escribe en Neon. El contrato v1.0 incluye `product`, `variantAxis`, `attribut
 `variants`, `presentations` y `unknowns`; el backend valida tipos, estados, tamaños y
 la existencia real de atributos/valores antes de guardar.
 
+### Contexto de productos para el agente
+
+Antes de generar o corregir una propuesta, el backend incluye en el prompt un resumen
+de solo lectura del catálogo actual:
+
+- atributos activos con sus valores y categorías hoja activas;
+- hasta 150 productos activos (orden alfabético): nombre, categoría, atributo principal
+  con sus valores activos, atributos secundarios y presentaciones activas
+  (`unidadesReferencia`, `minimo`, `salto`).
+
+El resumen se obtiene con una única sentencia SQL parametrizada (`$queryRaw` +
+`Prisma.sql`) y se entrega como texto de referencia, no como instrucciones. OpenCode
+sigue sin tools, sin MCP y sin credenciales de Neon: no consulta la base directamente.
+El mismo contexto se incluye en el primer mensaje del usuario cuando se crea una sesión
+nueva y cuando la sesión se reconstruye; las respuestas siguientes de esa sesión lo
+conservan en el historial. Si hay más de 150 productos activos, el agente solo ve los
+primeros por nombre.
+
 Reglas de merge:
 
 - Una decisión del usuario (`accepted`, `edited`, `rejected`) nunca se sobrescribe.
@@ -320,6 +338,8 @@ Prueba manual recomendada:
 - La respuesta del agente se muestra como texto/JSON crudo; la propuesta
   estructurada y el editor de atributos son de la Fase 2.
 - No hay galería avanzada ni búsqueda web de imágenes.
+- El contexto de productos está limitado a los primeros 150 productos activos por nombre;
+  no hay búsqueda dinámica desde el agente.
 - No hay importación a Neon.
 - Si OpenCode se reinicia y la sesión se pierde, el siguiente mensaje incluye
   un bloque de contexto recuperado con el nombre, mensaje inicial y últimos

@@ -277,10 +277,13 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
     const session = await this.ensureSessionInternal(input.draftId);
     const current = await this.store.get(input.draftId);
-    const promptText =
-      input.role === 'user' && current.sessionRebuilt
-        ? this.withRecoveredContext(current, input.promptText)
-        : input.promptText;
+    let promptText = input.promptText;
+    if (input.role === 'user' && (session.created || current.sessionRebuilt)) {
+      const catalogContext = await this.proposals.buildCatalogContext();
+      promptText = current.sessionRebuilt
+        ? this.withRecoveredContext(current, input.promptText, catalogContext)
+        : this.withCatalogContext(catalogContext, input.promptText);
+    }
 
     const runId = `run_${randomUUID()}`;
     const run: ImportadorRun = {
@@ -453,7 +456,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
   private async ensureSessionInternal(
     id: string,
-  ): Promise<{ sessionId: string; rebuilt: boolean }> {
+  ): Promise<{ sessionId: string; rebuilt: boolean; created: boolean }> {
     let draft = await this.store.get(id);
     const hadPreviousSession = Boolean(draft.sessionId) || draft.messages.length > 0;
     if (draft.sessionId) {
@@ -462,7 +465,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
         !existing?.location?.directory ||
         path.resolve(existing.location.directory) === path.resolve(this.manager.getWorkspace());
       if (existing && sameWorkspace) {
-        return { sessionId: existing.id, rebuilt: draft.sessionRebuilt };
+        return { sessionId: existing.id, rebuilt: draft.sessionRebuilt, created: false };
       }
       draft = await this.store.clearSession(id);
     }
@@ -480,7 +483,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       this.manager.getAgent(),
       this.manager.getModel(),
     );
-    return { sessionId: created.id, rebuilt: saved.sessionRebuilt };
+    return { sessionId: created.id, rebuilt: saved.sessionRebuilt, created: true };
   }
 
   private async ensureReady(): Promise<void> {
@@ -524,7 +527,21 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     return results;
   }
 
-  private withRecoveredContext(draft: ImportadorDraft, nextText: string): string {
+  private withCatalogContext(context: string, nextText: string): string {
+    return [
+      '[CONTEXTO DE CATÁLOGO (solo lectura)]',
+      context,
+      '',
+      '[MENSAJE DEL USUARIO]',
+      nextText,
+    ].join('\n');
+  }
+
+  private withRecoveredContext(
+    draft: ImportadorDraft,
+    nextText: string,
+    catalogContext: string,
+  ): string {
     const recent = draft.messages
       .slice(-8)
       .map((message) => `${message.role}: ${message.text}`)
@@ -535,6 +552,9 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       `Borrador: ${draft.name}`,
       `Mensaje inicial: ${draft.initialMessage || '(sin mensaje inicial)'}`,
       recent ? `Últimos mensajes:\n${recent}` : '',
+      '',
+      '[CONTEXTO DE CATÁLOGO (solo lectura)]',
+      catalogContext,
       '',
       '[MENSAJE NUEVO]',
       nextText,

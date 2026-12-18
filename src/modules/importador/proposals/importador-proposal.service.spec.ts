@@ -43,6 +43,7 @@ const snapshot: CatalogSnapshot = {
 
 const catalogStub = {
   getSnapshot: async () => snapshot,
+  buildPromptContext: async () => 'CATÁLOGO Y PRODUCTOS EXISTENTES',
   findAttribute: (snap: CatalogSnapshot, name: string) =>
     snap.attributes.find((attribute) => attribute.name.toLowerCase() === name.toLowerCase()) ??
     null,
@@ -318,5 +319,23 @@ describe('ImportadorProposalService.ingest', () => {
       decisionService.updateProduct('imp_decision', { categoryStatus: 'accepted' }),
     ).resolves.toBeDefined();
     expect(current.structuredProposal?.product.category.status).toBe('accepted');
+  });
+});
+
+describe('ImportadorProposalService.buildGenerationPrompt', () => {
+  it('incluye el catálogo y los productos existentes en el prompt del agente', async () => {
+    const service = new ImportadorProposalService(
+      {} as ImportadorDraftStore,
+      catalogStub,
+      new ProposalValidatorService(catalogStub),
+      new ProposalMergeService(),
+      new ProposalStateValidatorService(catalogStub),
+    );
+
+    const prompt = await service.buildGenerationPrompt(draft, 'generate');
+
+    expect(prompt).toContain('CATÁLOGO Y PRODUCTOS EXISTENTES');
+    expect(prompt).toContain('CONTRATO JSON v1.0');
+    expect(prompt).toContain('Nombre provisional: Producto');
   });
 });
