@@ -10,7 +10,7 @@ import {
   TipoAtributo,
   TipoVisualizacionAtributo,
 } from '@prisma/client';
-import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
+import { ListarAdminQueryDto } from '../../common/dto/listar-admin.dto.js';
 import { mapCatalogoError } from '../../common/utils/catalogo-error.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { ActualizarAtributoDto } from './dto/actualizar-atributo.dto.js';
@@ -57,10 +57,13 @@ function tieneCampo(objeto: object, campo: string): boolean {
 export class AtributosService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listar(paginacion: PaginacionDto): Promise<AtributosPaginadosDto> {
+  async listar(paginacion: ListarAdminQueryDto): Promise<AtributosPaginadosDto> {
+    const where: Prisma.AtributoWhereInput =
+      paginacion.mostrarDesactivados === false ? { estado: EstadoGenerico.Activo } : {};
     const [total, filas] = await this.prisma.$transaction([
-      this.prisma.atributo.count(),
+      this.prisma.atributo.count({ where }),
       this.prisma.atributo.findMany({
+        where,
         orderBy: [{ nombre: 'asc' }, { idAtributo: 'asc' }],
         skip: (paginacion.page - 1) * paginacion.limit,
         take: paginacion.limit,
@@ -166,11 +169,14 @@ export class AtributosService {
 
   async listarValores(
     idAtributo: number,
-    paginacion: PaginacionDto,
+    paginacion: ListarAdminQueryDto,
   ): Promise<ValoresAtributoPaginadosDto> {
     await this.assertAtributoExiste(idAtributo);
 
-    const where: Prisma.ValorAtributoWhereInput = { idAtributo };
+    const where: Prisma.ValorAtributoWhereInput = {
+      idAtributo,
+      ...(paginacion.mostrarDesactivados === false ? { estado: EstadoGenerico.Activo } : {}),
+    };
     const [total, filas] = await this.prisma.$transaction([
       this.prisma.valorAtributo.count({ where }),
       this.prisma.valorAtributo.findMany({

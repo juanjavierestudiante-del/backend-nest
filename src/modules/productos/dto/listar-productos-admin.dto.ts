@@ -2,9 +2,9 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { EstadoProducto } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
-import { PaginacionDto } from '../../../common/dto/paginacion.dto.js';
+import { ListarAdminQueryDto } from '../../../common/dto/listar-admin.dto.js';
 
-export class ListarProductosAdminDto extends PaginacionDto {
+export class ListarProductosAdminDto extends ListarAdminQueryDto {
   @ApiPropertyOptional({ description: 'Filtrar por ID de categoría' })
   @IsOptional()
   @Type(() => Number)

@@ -133,6 +133,39 @@ describe('ProductosService', () => {
     expect(result.meta).toEqual({ page: 1, limit: 10, total: 1 });
   });
 
+  it('hides inactive and discontinued products when mostrarDesactivados is false', async () => {
+    const prisma = makePrisma();
+    prisma.producto.count.mockResolvedValue(0);
+    prisma.producto.findMany.mockResolvedValue([]);
+    const service = makeService(prisma);
+
+    await service.listarAdmin({ page: 1, limit: 10, mostrarDesactivados: false });
+
+    expect(prisma.producto.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { estado: { notIn: [EstadoProducto.Inactivo, EstadoProducto.Descontinuado] } },
+      }),
+    );
+  });
+
+  it('keeps the explicit estado filter over mostrarDesactivados', async () => {
+    const prisma = makePrisma();
+    prisma.producto.count.mockResolvedValue(0);
+    prisma.producto.findMany.mockResolvedValue([]);
+    const service = makeService(prisma);
+
+    await service.listarAdmin({
+      page: 1,
+      limit: 10,
+      estado: EstadoProducto.Inactivo,
+      mostrarDesactivados: false,
+    });
+
+    expect(prisma.producto.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { estado: EstadoProducto.Inactivo } }),
+    );
+  });
+
   it('throws NotFoundException if product does not exist in obtenerAdminPorId', async () => {
     const prisma = makePrisma();
     prisma.producto.findUnique.mockResolvedValue(null);

@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { EstadoGenerico, Prisma } from '@prisma/client';
+import { ListarAdminQueryDto } from '../../common/dto/listar-admin.dto.js';
 import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
 import { mapCatalogoError } from '../../common/utils/catalogo-error.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -61,8 +62,11 @@ export class MarcasService {
     return this.listarActivas(paginacion);
   }
 
-  listarAdmin(paginacion: PaginacionDto): Promise<MarcasPaginadasDto> {
-    return this.listar(paginacion);
+  listarAdmin(paginacion: ListarAdminQueryDto): Promise<MarcasPaginadasDto> {
+    return this.listar(
+      paginacion,
+      paginacion.mostrarDesactivados === false ? EstadoGenerico.Activo : undefined,
+    );
   }
 
   /**

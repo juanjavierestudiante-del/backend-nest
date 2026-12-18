@@ -75,6 +75,23 @@ describe('MarcasService', () => {
     expect(resultado.meta).toEqual({ page: 2, limit: 20, total: 0 });
   });
 
+  it('lists only active brands in admin when mostrarDesactivados is false', async () => {
+    const prisma = makePrisma();
+    prisma.marca.count.mockResolvedValue(0);
+    prisma.marca.findMany.mockResolvedValue([]);
+    prisma.$transaction.mockResolvedValue([0, []]);
+    const service = makeService(prisma);
+
+    await service.listarAdmin({ page: 1, limit: 20, mostrarDesactivados: false });
+
+    expect(prisma.marca.count).toHaveBeenCalledWith({
+      where: { estado: EstadoGenerico.Activo },
+    });
+    expect(prisma.marca.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { estado: EstadoGenerico.Activo } }),
+    );
+  });
+
   it('creates a brand with a trimmed name', async () => {
     const prisma = makePrisma();
     prisma.marca.findFirst.mockResolvedValue(null);

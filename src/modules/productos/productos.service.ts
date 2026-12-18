@@ -296,7 +296,11 @@ export class ProductosService {
   async listarAdmin(paginacion: ListarProductosAdminDto): Promise<ProductoAdminListadoDto> {
     const where: Prisma.ProductoWhereInput = {};
     if (paginacion.idCategoria !== undefined) where.idCategoria = paginacion.idCategoria;
-    if (paginacion.estado !== undefined) where.estado = paginacion.estado;
+    if (paginacion.estado !== undefined) {
+      where.estado = paginacion.estado;
+    } else if (paginacion.mostrarDesactivados === false) {
+      where.estado = { notIn: [EstadoProducto.Inactivo, EstadoProducto.Descontinuado] };
+    }
     if (paginacion.busqueda) {
       const term = paginacion.busqueda.trim();
       where.OR = [

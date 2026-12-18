@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nest
 import { RolUsuario } from '@prisma/client';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { CambiarEstadoDto } from '../../common/dto/cambiar-estado.dto.js';
-import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
+import { ListarAdminQueryDto } from '../../common/dto/listar-admin.dto.js';
 import { ActualizarMarcaDto } from './dto/actualizar-marca.dto.js';
 import { CrearMarcaDto } from './dto/crear-marca.dto.js';
 import { MarcaRespuestaDto, MarcasPaginadasDto } from './dto/marca.dto.js';
@@ -19,7 +19,7 @@ export class MarcasAdminController {
 
   @Get()
   @ApiOkResponse({ type: MarcasPaginadasDto })
-  listar(@Query() paginacion: PaginacionDto): Promise<MarcasPaginadasDto> {
+  listar(@Query() paginacion: ListarAdminQueryDto): Promise<MarcasPaginadasDto> {
     return this.marcasService.listarAdmin(paginacion);
   }
 

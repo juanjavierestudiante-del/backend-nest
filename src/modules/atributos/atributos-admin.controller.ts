@@ -8,7 +8,7 @@ import {
 import { RolUsuario } from '@prisma/client';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { CambiarEstadoDto } from '../../common/dto/cambiar-estado.dto.js';
-import { PaginacionDto } from '../../common/dto/paginacion.dto.js';
+import { ListarAdminQueryDto } from '../../common/dto/listar-admin.dto.js';
 import { AtributosService } from './atributos.service.js';
 import { ActualizarAtributoDto } from './dto/actualizar-atributo.dto.js';
 import { ActualizarValorAtributoDto } from './dto/actualizar-valor-atributo.dto.js';
@@ -31,7 +31,7 @@ export class AtributosAdminController {
 
   @Get()
   @ApiOkResponse({ type: AtributosPaginadosDto })
-  listar(@Query() paginacion: PaginacionDto): Promise<AtributosPaginadosDto> {
+  listar(@Query() paginacion: ListarAdminQueryDto): Promise<AtributosPaginadosDto> {
     return this.atributosService.listar(paginacion);
   }
 
@@ -39,7 +39,7 @@ export class AtributosAdminController {
   @ApiOkResponse({ type: ValoresAtributoPaginadosDto })
   listarValores(
     @Param('id', ParseIntPipe) id: number,
-    @Query() paginacion: PaginacionDto,
+    @Query() paginacion: ListarAdminQueryDto,
   ): Promise<ValoresAtributoPaginadosDto> {
     return this.atributosService.listarValores(id, paginacion);
   }

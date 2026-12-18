@@ -54,6 +54,38 @@ describe('AtributosService', () => {
     expect(resultado.meta).toEqual({ page: 2, limit: 5, total: 7 });
   });
 
+  it('lists only active attributes when mostrarDesactivados is false', async () => {
+    const prisma = makePrisma();
+    prisma.$transaction.mockImplementation((ops: Promise<unknown>[]) => Promise.all(ops));
+    prisma.atributo.count.mockResolvedValue(0);
+    prisma.atributo.findMany.mockResolvedValue([]);
+    const service = makeService(prisma);
+
+    await service.listar({ page: 1, limit: 20, mostrarDesactivados: false });
+
+    expect(prisma.atributo.count).toHaveBeenCalledWith({
+      where: { estado: EstadoGenerico.Activo },
+    });
+    expect(prisma.atributo.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { estado: EstadoGenerico.Activo } }),
+    );
+  });
+
+  it('lists only active values when mostrarDesactivados is false', async () => {
+    const prisma = makePrisma();
+    prisma.$transaction.mockImplementation((ops: Promise<unknown>[]) => Promise.all(ops));
+    prisma.atributo.findUnique.mockResolvedValue({ idAtributo: 1 });
+    prisma.valorAtributo.count.mockResolvedValue(0);
+    prisma.valorAtributo.findMany.mockResolvedValue([]);
+    const service = makeService(prisma);
+
+    await service.listarValores(1, { page: 1, limit: 20, mostrarDesactivados: false });
+
+    expect(prisma.valorAtributo.count).toHaveBeenCalledWith({
+      where: { idAtributo: 1, estado: EstadoGenerico.Activo },
+    });
+  });
+
   it('creates a TEXTO attribute by default without unit', async () => {
     const prisma = makePrisma();
     prisma.atributo.findFirst.mockResolvedValue(null);
