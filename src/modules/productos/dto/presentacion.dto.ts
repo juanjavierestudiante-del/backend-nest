@@ -18,9 +18,16 @@ export class PresentacionAdminDto {
     type: String,
     nullable: true,
     example: '12.5000',
-    description: 'Precio por unidad física en la lista principal',
+    description: 'Precio unitario de referencia en la lista principal (derivado del comercial)',
   })
   precioPrincipal!: string | null;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '8.0000',
+    description: 'Precio comercial en la lista principal (fuente de verdad)',
+  })
+  precioComercialPrincipal!: string | null;
   @ApiPropertyOptional({ enum: EstadoGenerico, nullable: true })
   estadoPrecioPrincipal!: EstadoGenerico | null;
 }

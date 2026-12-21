@@ -82,6 +82,17 @@ pnpm exec prisma generate                      # regenerar cliente
 - No se puede quitar (desactivar) el precio de la lista principal de una presentación activa: el servicio lo prevalida y responde `409` con un mensaje claro; el trigger diferido queda como red de seguridad.
 - Única excepción a "sin borrados físicos": `DELETE /carrito/items/:idDetalle` y `DELETE /carrito` solo borran filas de `carrito_detalle`; nunca la fila `carrito` ni datos de catálogo. Vaciar es idempotente y responde `200` con el carrito vacío aunque ya lo estuviera.
 
+## Precio comercial de presentaciones
+- **Fuente de verdad:** `precio_presentacion.precio_comercial DECIMAL(12,4)`. En presentaciones `PACK` es el precio por paquete; en `UNIT`/`TIER` es el precio por unidad. Nunca reconstruir el precio comercial multiplicando un precio unitario redondeado.
+- `precio_presentacion.precio_unitario DECIMAL(12,4)` se conserva como referencia derivada: para `PACK` es `precio_comercial / unidades_referencia` redondeado `HALF_UP` a 4 decimales; para el resto es igual al comercial. Se recalcula al escribir el precio y al cambiar la geometría de una presentación existente.
+- Clasificación `PACK` compartida (backend en `src/common/utils/presentacion-comercial.util.ts`, frontend en `presentacionVenta.ts`): `unidadesReferencia > 1` y `salto` y `minimo` múltiplos de `unidadesReferencia`.
+- Totales (`src/modules/pedidos/dinero.util.ts` y `frontend/src/utils/dinero.ts`): `PACK = ceil((cantidad / unidadesReferencia) × precioComercial, 0.10)`; resto `ceil(cantidad × precioComercial, 0.10)`. Un solo redondeo por línea. Nunca usar aritmética binaria para dinero.
+- La API admin recibe `precioComercial` (nuevo) y mantiene `precioPrincipal`/`precioUnitario` legacy por transición: en `PACK`, el legacy se interpreta como precio unitario y se deriva `precioComercial = precioUnitario × unidadesReferencia`; para el resto ambos coinciden. Las respuestas exponen `precioComercial`/`precioComercialPrincipal` además de la referencia unitaria.
+- **Pedidos:** `pedido_detalle` tiene `precio_comercial` y `unidades_referencia` nullable para instantáneas nuevas; los pedidos históricos conservan esos campos en `NULL` y no se modifican. `crearPedido` guarda el comercial y `calcularTotalLinea` lo usa; `confirmarPedido` no recalcula precios.
+- **Catálogo público:** `PrecioListaPublicoDto.precioComercial` y `precioReferencia` salen del comercial; `precioUnitario` queda como referencia. `precioUnitarioDesde` del listado sigue siendo el menor precio unitario.
+- Migración aplicada: `20261221000000_precio_comercial_presentacion` (agrega columnas, backfill de `precio_comercial` preservando precios, checks `> 0`). Detalle en `docs/precio-comercial.md`.
+- El frontend ya no rechaza precios como `Bs. 8.00` por 12 unidades; `obtenerPrecioUnitarioEquivalente` solo calcula la referencia de 4 decimales. No reintroducir validaciones de representación exacta.
+
 ## Carrito
 - `POST /carrito/items` **suma** unidades sobre la línea existente del par (variante, presentación) y valida la cantidad resultante, no solo el delta. `PATCH /carrito/items/:idDetalle` fija una cantidad **absoluta**.
 - El stock se comprueba sin reservarlo: si la cantidad resultante supera el stock, `409`. La verdad final sigue siendo la confirmación del pedido.
@@ -126,6 +137,7 @@ pnpm exec prisma generate                      # regenerar cliente
 - **Atributos embebidos en producto**: incluir los atributos y sus valores en las respuestas de producto; no exponer un `GET /atributos` público.
 - **Endpoint público de categorías con productos (Fase 5)**: exponer el listado/árbol público de categorías incluyendo sus productos.
 - **Probar la cookie `SameSite=None` en Safari antes de lanzar**: validar el flujo de refresh en Safari/iOS cuando frontend y backend están en dominios separados (`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true`); Safari puede bloquear cookies httpOnly cross-site.
+- **Pendiente precio comercial en Marketplace:** `useMarketplaceProducto.ts` y `MarketplaceSourcePrice` siguen enviando solo `precioUnitario` al agente externo; revisar si el contrato debe consumir `precioComercial` para presentaciones `PACK`.
 - **Cobertura e2e pendiente de la Fase 5**: `trg_producto_categoria_hoja` (insertar producto en categoría no hoja), cascada completa producto → variantes/listas/presentaciones/precios/atributos, y reglas 11, 12, 13, 14, 18, 21 y 22.
 - **Cobertura pendiente de atributos**: `trg_producto_atributo_tipo`, `trg_producto_atributo_hijo_activo` y la pertenencia del valor al atributo principal de la variante.
 

@@ -47,6 +47,7 @@ interface FilaCarrito {
   producto_estado: EstadoProducto | null;
   id_categoria: number | null;
   categoria_estado: EstadoGenerico | null;
+  precio_comercial: Prisma.Decimal | null;
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
@@ -91,6 +92,7 @@ interface PresentacionCatalogo {
 }
 
 interface PrecioCatalogo {
+  precioComercial: Prisma.Decimal;
   precioUnitario: Prisma.Decimal;
   estado: EstadoGenerico;
 }
@@ -117,6 +119,7 @@ interface FilaContextoCarrito {
   id_presentacion: number | null;
   presentacion_id_producto: number | null;
   presentacion_nombre: string | null;
+  unidades_referencia: number | null;
   salto: number | null;
   minimo: number | null;
   presentacion_estado: EstadoGenerico | null;
@@ -125,6 +128,7 @@ interface FilaContextoCarrito {
   producto_estado: EstadoProducto | null;
   categoria_id: number | null;
   categoria_estado: EstadoGenerico | null;
+  precio_comercial: Prisma.Decimal | null;
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
@@ -179,7 +183,11 @@ function motivoCatalogo(fila: FilaCarrito): string | null {
   if (fila.lista_estado !== EstadoGenerico.Activo) {
     return `La lista ${fila.lista_nombre} no está activa.`;
   }
-  if (fila.precio_unitario === null || fila.precio_estado !== EstadoGenerico.Activo) {
+  if (
+    fila.precio_comercial === null ||
+    fila.precio_unitario === null ||
+    fila.precio_estado !== EstadoGenerico.Activo
+  ) {
     return `No disponible para este color: ${fila.presentacion_nombre}.`;
   }
   if (
@@ -347,6 +355,7 @@ export class CarritoService {
              prod.estado AS producto_estado,
              cat.id_categoria,
              cat.estado AS categoria_estado,
+             pp.precio_comercial,
              pp.precio_unitario,
              pp.estado AS precio_estado,
              inv.stock_actual,
@@ -395,9 +404,14 @@ export class CarritoService {
       const disponible = motivo === null;
       const stockSuficiente = stockActual >= cantidad;
       const precioUnitario = fila.precio_unitario;
+      const precioComercial = fila.precio_comercial;
       const totalLinea =
-        disponible && precioUnitario !== null
-          ? calcularTotalLinea(cantidad, precioUnitario)
+        disponible && precioComercial !== null && precioUnitario !== null
+          ? calcularTotalLinea(cantidad, precioComercial, {
+              unidadesReferencia: fila.unidades_referencia as number,
+              salto: fila.salto as number,
+              minimo: fila.minimo as number,
+            })
           : null;
 
       unidades += cantidad;
@@ -409,6 +423,7 @@ export class CarritoService {
         idDetalle: fila.id_detalle as number,
         cantidad,
         precioUnitario: precioUnitario ? precioUnitario.toString() : null,
+        precioComercial: precioComercial ? precioComercial.toString() : null,
         totalLinea: totalLinea ? totalLinea.toFixed(2) : null,
         stockActual,
         disponible,
@@ -495,6 +510,7 @@ export class CarritoService {
              p.id_presentacion,
              p.id_producto AS presentacion_id_producto,
              p.nombre AS presentacion_nombre,
+             p.unidades_referencia,
              p.salto,
              p.minimo,
              p.estado AS presentacion_estado,
@@ -503,6 +519,7 @@ export class CarritoService {
              prod.estado AS producto_estado,
              cat.id_categoria AS categoria_id,
              cat.estado AS categoria_estado,
+             pp.precio_comercial,
              pp.precio_unitario,
              pp.estado AS precio_estado,
              inv.stock_actual,
@@ -553,6 +570,7 @@ export class CarritoService {
              p.id_presentacion,
              p.id_producto AS presentacion_id_producto,
              p.nombre AS presentacion_nombre,
+             p.unidades_referencia,
              p.salto,
              p.minimo,
              p.estado AS presentacion_estado,
@@ -561,6 +579,7 @@ export class CarritoService {
              prod.estado AS producto_estado,
              cat.id_categoria AS categoria_id,
              cat.estado AS categoria_estado,
+             pp.precio_comercial,
              pp.precio_unitario,
              pp.estado AS precio_estado,
              inv.stock_actual,
@@ -621,8 +640,14 @@ export class CarritoService {
     };
 
     const precio =
-      fila.precio_unitario !== null && fila.precio_estado !== null
-        ? { precioUnitario: fila.precio_unitario, estado: fila.precio_estado }
+      fila.precio_comercial !== null &&
+      fila.precio_unitario !== null &&
+      fila.precio_estado !== null
+        ? {
+            precioComercial: fila.precio_comercial,
+            precioUnitario: fila.precio_unitario,
+            estado: fila.precio_estado,
+          }
         : null;
 
     const existente =

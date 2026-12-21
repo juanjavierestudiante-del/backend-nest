@@ -88,6 +88,13 @@ export class ProposalValidatorService {
       true,
       pushError,
     );
+    const brand = this.readNullableText(productRaw?.brand, 'product.brand', 100, pushError);
+    const description = this.readNullableText(
+      productRaw?.description,
+      'product.description',
+      3000,
+      pushError,
+    );
 
     const category = this.parseCategory(productRaw?.category, snapshot, pushError, pushWarning);
     const product: ProposalProduct = {
@@ -95,6 +102,14 @@ export class ProposalValidatorService {
       shortDescription,
       editedName: null,
       editedShortDescription: null,
+      brand,
+      editedBrand: null,
+      description,
+      editedDescription: null,
+      source: isProposalSource(productRaw?.source) ? productRaw.source : 'agent_inference',
+      confidence: isProposalConfidence(productRaw?.confidence)
+        ? productRaw.confidence
+        : 'medium',
       category,
       reason: productReason ?? '',
       status: name || shortDescription ? 'proposed' : 'needs_confirmation',
@@ -171,6 +186,8 @@ export class ProposalValidatorService {
         mergeStatus: 'new',
         reason: null,
         dependency: null,
+        source: 'agent_inference',
+        pendingSuggestion: null,
       };
     }
     if (!isRecord(raw)) {
@@ -184,6 +201,8 @@ export class ProposalValidatorService {
         mergeStatus: 'new',
         reason: null,
         dependency: null,
+        source: 'agent_inference',
+        pendingSuggestion: null,
       };
     }
     const name = this.readNullableText(raw.name, 'product.category.name', 100, pushError);
@@ -202,6 +221,8 @@ export class ProposalValidatorService {
       mergeStatus: 'new',
       reason,
       dependency: null,
+      source: found ? 'catalog' : 'agent_inference',
+      pendingSuggestion: null,
     };
   }
 
@@ -216,9 +237,13 @@ export class ProposalValidatorService {
         attributeName: null,
         attributeExists: false,
         catalogAttributeId: null,
+        noVariantsConfirmed: false,
+        source: 'agent_inference',
+        confidence: 'medium',
         reason: 'No se definió un eje de variantes.',
         status: 'needs_confirmation',
         mergeStatus: 'new',
+        pendingSuggestion: null,
       };
     }
     if (!isRecord(raw)) {
@@ -226,9 +251,13 @@ export class ProposalValidatorService {
         attributeName: null,
         attributeExists: false,
         catalogAttributeId: null,
+        noVariantsConfirmed: false,
+        source: 'agent_inference',
+        confidence: 'medium',
         reason: 'El eje de variantes no es válido.',
         status: 'needs_confirmation',
         mergeStatus: 'new',
+        pendingSuggestion: null,
       };
     }
     const attributeName = this.readNullableText(
@@ -251,9 +280,13 @@ export class ProposalValidatorService {
       attributeName,
       attributeExists: Boolean(found),
       catalogAttributeId: found?.id ?? null,
+      noVariantsConfirmed: false,
+      source: isProposalSource(raw.source) ? raw.source : 'agent_inference',
+      confidence: isProposalConfidence(raw.confidence) ? raw.confidence : 'medium',
       reason: reason ?? '',
       status: attributeName && !found ? 'needs_confirmation' : 'proposed',
       mergeStatus: 'new',
+      pendingSuggestion: null,
     };
   }
 
@@ -497,6 +530,12 @@ export class ProposalValidatorService {
         pushWarning(`${label}: variante incompleta (${missing.join(', ')}).`);
       }
 
+      const order =
+        typeof item.order === 'number' &&
+        Number.isInteger(item.order) &&
+        item.order > 0
+          ? item.order
+          : index + 1;
       result.push({
         id: `var_${randomUUID()}`,
         name: name ?? '',
@@ -509,6 +548,9 @@ export class ProposalValidatorService {
         editedName: null,
         editedDifferentiators: null,
         pendingSuggestion: null,
+        order,
+        source: isProposalSource(item.source) ? item.source : 'agent_inference',
+        confidence: isProposalConfidence(item.confidence) ? item.confidence : 'medium',
         createdAt: now,
         updatedAt: now,
       });
@@ -568,6 +610,12 @@ export class ProposalValidatorService {
         status = 'needs_confirmation';
         pushWarning(`${label}: presentación incompleta (${missing.join(', ')}).`);
       }
+      const order =
+        typeof item.order === 'number' &&
+        Number.isInteger(item.order) &&
+        item.order > 0
+          ? item.order
+          : index + 1;
       result.push({
         id: `pres_${randomUUID()}`,
         name: name ?? '',
@@ -579,6 +627,11 @@ export class ProposalValidatorService {
         mergeStatus: 'new',
         complete: missing.length === 0,
         missing,
+        order,
+        principal: item.principal === true,
+        source: isProposalSource(item.source) ? item.source : 'agent_inference',
+        confidence: isProposalConfidence(item.confidence) ? item.confidence : 'medium',
+        pendingSuggestion: null,
         createdAt: now,
         updatedAt: now,
       });

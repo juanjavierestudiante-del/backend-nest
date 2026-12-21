@@ -13,7 +13,11 @@ export class PedidoItemDto {
   @ApiProperty() idPresentacion!: number;
   @ApiProperty() idListaPrecio!: number;
   @ApiProperty() cantidad!: number;
-  @ApiProperty({ type: String, example: '0.3300' }) precioUnitario!: string;
+  @ApiProperty({ type: String, example: '0.6667' }) precioUnitario!: string;
+  @ApiPropertyOptional({ type: String, nullable: true, example: '8.0000' })
+  precioComercial?: string | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, example: 12 })
+  unidadesReferencia?: number | null;
   @ApiProperty({ type: String, example: '1.00' }) totalLinea!: string;
   @ApiProperty() saltoUsado!: number;
   @ApiProperty() minimoUsado!: number;

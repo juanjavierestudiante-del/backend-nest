@@ -409,6 +409,7 @@ model PrecioPresentacion {
   idPrecio       Int            @id @default(autoincrement()) @map("id_precio")
   idListaPrecio  Int            @map("id_lista_precio")
   idPresentacion Int            @map("id_presentacion")
+  precioComercial Decimal       @map("precio_comercial") @db.Decimal(12, 4)
   precioUnitario Decimal        @map("precio_unitario") @db.Decimal(12, 4)
   estado         EstadoGenerico @default(Activo)
 
@@ -609,6 +610,8 @@ model PedidoDetalle {
   idPresentacion Int     @map("id_presentacion")
   idListaPrecio  Int     @map("id_lista_precio")
   cantidad       Int
+  precioComercial Decimal? @map("precio_comercial") @db.Decimal(12, 4)
+  unidadesReferencia Int?  @map("unidades_referencia")
   precioUnitario Decimal @map("precio_unitario") @db.Decimal(12, 4)
   totalLinea     Decimal @map("total_linea") @db.Decimal(10, 2)
   saltoUsado     Int     @map("salto_usado")

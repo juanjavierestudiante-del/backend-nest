@@ -8,8 +8,14 @@ export class PrecioPresentacionAdminDto {
   @ApiProperty() presentacionNombre!: string;
   @ApiProperty({
     type: String,
-    example: '0.1800',
-    description: 'Precio por unidad física',
+    example: '8.0000',
+    description: 'Precio comercial de la presentación (fuente de verdad)',
+  })
+  precioComercial!: string;
+  @ApiProperty({
+    type: String,
+    example: '0.6667',
+    description: 'Precio por unidad física (referencia derivada)',
   })
   precioUnitario!: string;
   @ApiProperty({ enum: EstadoGenerico }) estado!: EstadoGenerico;

@@ -200,6 +200,41 @@ describe('ProposalValidatorService', () => {
     expect(result.proposal?.variants[0].status).toBe('needs_confirmation');
   });
 
+  it('acepta marca, descripción, orden, principal, procedencia y confianza opcionales', () => {
+    const raw = structuredClone(validRaw);
+    raw.product = {
+      ...raw.product,
+      brand: 'Trinity',
+      description: 'Descripción ampliada del producto.',
+      source: 'user_input',
+      confidence: 'high',
+    } as typeof raw.product;
+    raw.variants[0] = {
+      ...raw.variants[0],
+      order: 2,
+      source: 'image_analysis',
+      confidence: 'high',
+    } as (typeof raw.variants)[number];
+    raw.presentations[0] = {
+      ...raw.presentations[0],
+      order: 3,
+      principal: true,
+      source: 'agent_inference',
+      confidence: 'medium',
+    } as (typeof raw.presentations)[number];
+    const result = validator.validateWithSnapshot(raw, snapshot);
+    expect(result.ok).toBe(true);
+    expect(result.proposal?.product.brand).toBe('Trinity');
+    expect(result.proposal?.product.description).toBe('Descripción ampliada del producto.');
+    expect(result.proposal?.product.source).toBe('user_input');
+    expect(result.proposal?.product.confidence).toBe('high');
+    expect(result.proposal?.variants[0].order).toBe(2);
+    expect(result.proposal?.variants[0].source).toBe('image_analysis');
+    expect(result.proposal?.presentations[0].order).toBe(3);
+    expect(result.proposal?.presentations[0].principal).toBe(true);
+    expect(result.proposal?.presentations[0].source).toBe('agent_inference');
+  });
+
   it('limita la cantidad de atributos', () => {
     const raw = structuredClone(validRaw);
     raw.attributes = Array.from({ length: 51 }, (_, index) => ({

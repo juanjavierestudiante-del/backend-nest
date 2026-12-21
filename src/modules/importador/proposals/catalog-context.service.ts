@@ -35,6 +35,13 @@ export interface CatalogSnapshot {
   categories: CatalogCategorySnapshot[];
 }
 
+export interface CategoryAttributeRelation {
+  categoryId: number;
+  categoryPath: string;
+  attributeName: string;
+  expectedValue: string;
+}
+
 const CACHE_TTL_MS = 60_000;
 const MAX_PROMPT_PRODUCTS = 150;
 
@@ -108,7 +115,12 @@ export function buildProductsPrompt(rows: ProductPromptRow[]): string {
           if (!record) return '';
           const name = compact(record.nombre, 80);
           if (!name) return '';
-          return `${name} (unidades=${compact(record.unidades, 12)}, mínimo=${compact(record.minimo, 12)}, salto=${compact(record.salto, 12)})`;
+          const principal = record.principal === true ? ', principal' : '';
+          const orden =
+            record.orden !== undefined && record.orden !== null
+              ? `, orden=${compact(record.orden, 12)}`
+              : '';
+          return `${name} (unidades=${compact(record.unidades, 12)}, mínimo=${compact(record.minimo, 12)}, salto=${compact(record.salto, 12)}${principal}${orden})`;
         })
         .filter(Boolean)
         .slice(0, 6);
@@ -127,6 +139,7 @@ export function buildProductsPrompt(rows: ProductPromptRow[]): string {
 
   lines.push(
     '',
+    'Los ejemplos anteriores son productos activos; sus valores y atributos son datos de referencia del catálogo real.',
     'Usa estos productos solo como referencia: evita duplicados, mantén el estilo de nombres y reutiliza atributos, valores y presentaciones cuando sean coherentes.',
     'Si ya existe un producto muy parecido, indícalo en la justificación y limita la propuesta a lo que falte o a un nombre diferenciador.',
     'No propongas campos fuera del contrato.',
@@ -221,6 +234,14 @@ export class CatalogContextService {
     return snapshot;
   }
 
+  /**
+   * Bypasses the ordinary 60s TTL cache. Used only by critical approval and
+   * definitive-selection checks; ordinary reads keep using getSnapshot().
+   */
+  async getFreshSnapshot(): Promise<CatalogSnapshot> {
+    return this.getSnapshot(true);
+  }
+
   async buildPromptContext(): Promise<string> {
     const snapshot = await this.getSnapshot();
     const productsContext = await this.getProductPrompt();
@@ -274,7 +295,9 @@ export class CatalogContextService {
                    'nombre', pr.nombre,
                    'unidades', pr.unidades_referencia,
                    'minimo', pr.minimo,
-                   'salto', pr.salto
+                   'salto', pr.salto,
+                   'principal', pr.principal,
+                   'orden', pr.orden
                  ) ORDER BY pr.orden, pr.nombre
                )
                  FROM presentacion pr
@@ -328,17 +351,52 @@ export class CatalogContextService {
   }
 }
 
+export function deriveCategoryAttributeRelations(
+  snapshot: CatalogSnapshot,
+): CategoryAttributeRelation[] {
+  const material = snapshot.attributes.find(
+    (attribute) => attribute.active && normalizeKey(attribute.name) === 'material',
+  );
+  if (!material) return [];
+
+  const activeValues = material.values.filter((value) => value.active);
+  const relations: CategoryAttributeRelation[] = [];
+  for (const category of snapshot.categories.filter(
+    (item) => item.active && item.leaf,
+  )) {
+    const categoryWords = new Set(
+      normalizeKey(`${category.name} ${category.slug}`)
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean),
+    );
+    const matched = activeValues.find((value) => {
+      const words = normalizeKey(value.value)
+        .split(/[^a-z0-9]+/)
+        .filter((word) => word.length >= 3);
+      return words.some((word) => categoryWords.has(word));
+    });
+    if (matched) {
+      relations.push({
+        categoryId: category.id,
+        categoryPath: category.path,
+        attributeName: material.name,
+        expectedValue: matched.value,
+      });
+    }
+  }
+  return relations;
+}
+
 export function buildCatalogPrompt(snapshot: CatalogSnapshot): string {
   const attributeLines = snapshot.attributes
     .filter((attribute) => attribute.active)
     .map((attribute) => {
       const values = attribute.values
         .filter((value) => value.active)
-        .slice(0, 60)
         .map((value) => value.value)
         .join(', ');
       const unit = attribute.unit ? `, unidad=${attribute.unit}` : '';
-      return `- ${attribute.name} (id=${attribute.id}, tipo=${attribute.type}${unit}); valores: ${values || '(sin valores)'}`;
+      return `- ${attribute.name} (id=${attribute.id}, tipo=${attribute.type}${unit}, visualización=${attribute.visualType}); valores activos: ${values || '(sin valores)'}`;
     })
     .join('\n');
 
@@ -347,12 +405,32 @@ export function buildCatalogPrompt(snapshot: CatalogSnapshot): string {
     .map((category) => `- ${category.path} (slug=${category.slug}, id=${category.id})`)
     .join('\n');
 
+  const relationLines = deriveCategoryAttributeRelations(snapshot)
+    .map(
+      (relation) =>
+        `- ${relation.categoryPath} (id=${relation.categoryId}) → ${relation.attributeName} = ${relation.expectedValue} (relación detectada por nombre/slug de categoría; requiere confirmación humana)`,
+    )
+    .join('\n');
+
   return [
     'CATÁLOGO REAL DE TRINITY PARTY (solo lectura; no lo modifiques):',
-    'Atributos activos:',
-    attributeLines || '- (ninguno)',
     'Categorías hoja activas:',
     categoryLines || '- (ninguna)',
+    'Atributos activos:',
+    attributeLines || '- (ninguno)',
+    'Relaciones detectadas entre categorías y atributos:',
+    relationLines || '- (sin relaciones detectadas)',
+    '',
+    'REGLAS DE NEGOCIO PARA GENERAR FICHAS:',
+    '- Producto: debe pertenecer a una categoría hoja activa; nombre y descripciones describen el producto.',
+    '- Atributo principal: es opcional, único y queda inmutable una vez creado el producto; en un borrador nuevo puedes proponerlo, pero no cambies el eje de variantes de un producto existente.',
+    '- Atributos: existen principales y secundarios; sus tipos son TEXTO, NUMERO y BOOLEANO. Un atributo secundario no puede duplicar el atributo principal ni repetirse en el mismo producto.',
+    '- Valores: deben existir en el catálogo, estar activos y respetar el tipo del atributo. No inventes atributos ni valores nuevos; si falta uno, déjalo pendiente de confirmación (needs_confirmation) y no lo crees.',
+    '- Variantes: se construyen a partir de valores activos del atributo principal. Si el producto no tiene atributo principal, existe una única variante automática. Conserva los valores y relaciones válidos del catálogo.',
+    '- Presentaciones: tienen nombre, unidadesReferencia, mínimo, salto, principal, orden y estado; el mínimo debe ser múltiplo del salto y solo puede existir una presentación principal activa.',
+    '- Datos prohibidos de inventar: precios, stock, SKU, códigos de barras, peso, marcas, materiales, dimensiones, capacidades ni especificaciones técnicas no proporcionadas. No inventes precios.',
+    '- Distingue siempre entre datos confirmados del catálogo, instrucciones del usuario e información desconocida; si falta información usa null, "unknown" o "needs_confirmation" y pregunta cuando la decisión sea importante.',
+    '- No dupliques valores; respeta las decisiones humanas anteriores y devuelve únicamente el contrato StructuredProposal v1.0.',
     '',
     'Reglas de compatibilidad:',
     '- Material y Tamaño son TEXTO y Marketplace los consume como valores de texto.',

@@ -43,8 +43,10 @@ export class CarritoPresentacionDto {
 export class CarritoItemDto {
   @ApiProperty() idDetalle!: number;
   @ApiProperty() cantidad!: number;
-  @ApiPropertyOptional({ type: String, nullable: true, example: '10.0000' })
+  @ApiPropertyOptional({ type: String, nullable: true, example: '0.6667' })
   precioUnitario!: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true, example: '8.0000' })
+  precioComercial!: string | null;
   @ApiPropertyOptional({ type: String, nullable: true, example: '30.00' })
   totalLinea!: string | null;
   @ApiProperty() stockActual!: number;

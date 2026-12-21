@@ -174,6 +174,8 @@ describe('PedidosService — crearPedido con SQL nativo', () => {
     categoria_estado: EstadoGenerico.Activo,
     atributo_nombre: 'Color',
     valor_atributo: 'Rojo',
+    unidades_referencia: 1,
+    precio_comercial: new Prisma.Decimal('10.0000'),
     precio_unitario: new Prisma.Decimal('10.0000'),
     precio_estado: EstadoGenerico.Activo,
   };
@@ -276,6 +278,41 @@ describe('PedidosService — crearPedido con SQL nativo', () => {
           valorAtributoPrincipalSnapshot: 'Rojo',
         },
       ],
+    });
+  });
+
+  it('uses the commercial price for PACK lines and floors no extra rounding', async () => {
+    const { prisma, tx } = makePrisma();
+    const packRow = {
+      ...CART_ROW,
+      cantidad: 12,
+      presentacion_nombre: 'docena',
+      unidades_referencia: 12,
+      salto: 12,
+      minimo: 12,
+      precio_comercial: new Prisma.Decimal('8.0000'),
+      precio_unitario: new Prisma.Decimal('0.6667'),
+    };
+    tx.$queryRaw
+      .mockResolvedValueOnce([{ id_carrito: 1 }])
+      .mockResolvedValueOnce([packRow])
+      .mockResolvedValueOnce([{ ...PEDIDO_CREADO, total: new Prisma.Decimal('8.00') }])
+      .mockResolvedValueOnce([{ id_detalle: 55 }]);
+
+    const resultado = await makeService(prisma).crearPedido(7, {
+      nombreContacto: 'Cliente',
+      telefonoContacto: '70000000',
+      metodoEntrega: MetodoEntrega.DELIVERY,
+      deliveryDireccion: 'Calle 1',
+    });
+
+    expect(resultado.total).toBe('8');
+    expect(resultado.items[0]).toMatchObject({
+      cantidad: 12,
+      precioComercial: '8',
+      precioUnitario: '0.6667',
+      unidadesReferencia: 12,
+      totalLinea: '8',
     });
   });
 

@@ -299,12 +299,14 @@ describe('CatalogoService.obtenerPorSlug', () => {
       {
         idPresentacion: 21,
         disponible: true,
+        precioComercial: '120',
         precioUnitario: '10',
         precioReferencia: '120',
       },
       {
         idPresentacion: 22,
         disponible: true,
+        precioComercial: '1.5',
         precioUnitario: '1.5',
         precioReferencia: '1.5',
       },
@@ -315,12 +317,14 @@ describe('CatalogoService.obtenerPorSlug', () => {
     expect(mayorista.precios[0]).toEqual({
       idPresentacion: 21,
       disponible: true,
+      precioComercial: '96',
       precioUnitario: '8',
       precioReferencia: '96',
     });
     expect(mayorista.precios[1]).toEqual({
       idPresentacion: 22,
       disponible: false,
+      precioComercial: null,
       precioUnitario: null,
       precioReferencia: null,
     });

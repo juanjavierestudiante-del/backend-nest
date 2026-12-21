@@ -6,6 +6,56 @@ import type {
 import { CatalogContextService, type CatalogSnapshot } from './catalog-context.service.js';
 import { isNonEmptyProposalValue, normalizeKey } from './proposal.utils.js';
 
+export function computeCategoryDependency(
+  proposal: StructuredProposal,
+  snapshot: CatalogSnapshot,
+): ProposalCategoryDependency | null {
+  const category = proposal.product.category;
+  if (!category.name && !category.slug) return null;
+
+  const material = snapshot.attributes.find(
+    (attribute) => normalizeKey(attribute.name) === 'material' && attribute.active,
+  );
+  if (!material) return null;
+
+  const categoryText = normalizeKey(`${category.name ?? ''} ${category.slug ?? ''}`);
+  const categoryWords = new Set(categoryText.split(/[^a-z0-9]+/).filter(Boolean));
+  const matched = material.values
+    .filter((value) => value.active)
+    .find((value) => {
+      const words = normalizeKey(value.value)
+        .split(/[^a-z0-9]+/)
+        .filter((word) => word.length >= 3);
+      return words.some((word) => categoryWords.has(word));
+    });
+  if (!matched) return null;
+
+  const attribute = proposal.attributes.find(
+    (item) =>
+      item.catalogAttributeId === material.id ||
+      normalizeKey(item.editedName ?? item.name) === normalizeKey(material.name),
+  );
+  const value = attribute
+    ? attribute.editedValue !== null
+      ? attribute.editedValue
+      : attribute.value
+    : null;
+  const confirmed =
+    Boolean(attribute) &&
+    (attribute?.status === 'accepted' || attribute?.status === 'edited') &&
+    isNonEmptyProposalValue(value) &&
+    normalizeKey(String(value)) === normalizeKey(matched.value);
+
+  return {
+    attributeName: material.name,
+    expectedValue: matched.value,
+    satisfied: confirmed,
+    reason: confirmed
+      ? `La categoría "${category.name ?? category.slug}" presupone ${material.name} = ${matched.value}; el dato está confirmado.`
+      : `La categoría "${category.name ?? category.slug}" presupone ${material.name} = ${matched.value}; confirma ese atributo antes de aceptar la categoría.`,
+  };
+}
+
 @Injectable()
 export class ProposalStateValidatorService {
   constructor(private readonly catalog: CatalogContextService) {}
@@ -76,6 +126,17 @@ export class ProposalStateValidatorService {
     if (proposal.variants.length > 0 && !proposal.variantAxis.attributeName) {
       add('Hay variantes pero no se definió el atributo principal (eje).');
     }
+    if (proposal.variantAxis.noVariantsConfirmed && proposal.variants.some((variant) => variant.status !== 'rejected')) {
+      add('Se confirmó que el producto no tiene variantes, pero existen variantes activas.');
+    }
+    if (
+      proposal.variants.filter((variant) => variant.status !== 'rejected').length === 0 &&
+      !proposal.variantAxis.noVariantsConfirmed &&
+      proposal.variantAxis.status !== 'accepted' &&
+      proposal.variantAxis.status !== 'edited'
+    ) {
+      add('Confirma el eje de variantes o confirma explícitamente que el producto no tiene variantes.');
+    }
     for (const variant of proposal.variants) {
       if (variant.status === 'rejected') continue;
       if (!variant.complete) {
@@ -112,49 +173,6 @@ export class ProposalStateValidatorService {
     proposal: StructuredProposal,
     snapshot: CatalogSnapshot,
   ): ProposalCategoryDependency | null {
-    const category = proposal.product.category;
-    if (!category.name && !category.slug) return null;
-
-    const material = snapshot.attributes.find(
-      (attribute) => normalizeKey(attribute.name) === 'material' && attribute.active,
-    );
-    if (!material) return null;
-
-    const categoryText = normalizeKey(`${category.name ?? ''} ${category.slug ?? ''}`);
-    const categoryWords = new Set(categoryText.split(/[^a-z0-9]+/).filter(Boolean));
-    const matched = material.values
-      .filter((value) => value.active)
-      .find((value) => {
-        const words = normalizeKey(value.value)
-          .split(/[^a-z0-9]+/)
-          .filter((word) => word.length >= 3);
-        return words.some((word) => categoryWords.has(word));
-      });
-    if (!matched) return null;
-
-    const attribute = proposal.attributes.find(
-      (item) =>
-        item.catalogAttributeId === material.id ||
-        normalizeKey(item.editedName ?? item.name) === normalizeKey(material.name),
-    );
-    const value = attribute
-      ? attribute.editedValue !== null
-        ? attribute.editedValue
-        : attribute.value
-      : null;
-    const confirmed =
-      Boolean(attribute) &&
-      (attribute?.status === 'accepted' || attribute?.status === 'edited') &&
-      isNonEmptyProposalValue(value) &&
-      normalizeKey(String(value)) === normalizeKey(matched.value);
-
-    return {
-      attributeName: material.name,
-      expectedValue: matched.value,
-      satisfied: confirmed,
-      reason: confirmed
-        ? `La categoría "${category.name ?? category.slug}" presupone ${material.name} = ${matched.value}; el dato está confirmado.`
-        : `La categoría "${category.name ?? category.slug}" presupone ${material.name} = ${matched.value}; confirma ese atributo antes de aceptar la categoría.`,
-    };
+    return computeCategoryDependency(proposal, snapshot);
   }
 }

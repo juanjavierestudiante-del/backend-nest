@@ -6,29 +6,64 @@ import {
   NotFoundException,
   OnApplicationBootstrap,
   OnModuleDestroy,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ImportadorDraftStore, StoredAttachmentFile } from './drafts/importador-draft.store.js';
+import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
+import { FichaApprovalService, type ApproveFichaInput } from './approval/ficha-approval.service.js';
+import { ImportadorDraftStore, type StoredAttachmentFile } from './drafts/importador-draft.store.js';
 import { OpenCodeClient, OpenCodeRunError } from './opencode/opencode.client.js';
 import { OpenCodeManagerService } from './opencode/opencode.manager.js';
 import {
+  FichaSnapshot,
   ImportadorDraft,
   ImportadorDraftSummary,
+  ImportadorDraftView,
+  ImportadorProductOption,
   ImportadorRun,
+  ImportadorWorkMode,
   OpenCodeStatus,
+  ProposalRegenerationScope,
 } from './importador.types.js';
 import { EnviarMensajeDto } from './dto/enviar-mensaje.dto.js';
+import { ImportadorProductContextService } from './products/importador-product-context.service.js';
+import {
+  ImportadorPublishService,
+  type PublicarProductoResult,
+} from './publication/importador-publish.service.js';
+import { PublicarProductoDto } from './dto/publicar-producto.dto.js';
 import { ImportadorProposalService } from './proposals/importador-proposal.service.js';
+import {
+  ExploratoryImageSearchService,
+  type ExploratoryImageSearchInput,
+  type ExploratoryImageSearchView,
+  type ExploratorySearchDetailView,
+  type ExploratorySearchDiscardView,
+  type ExploratorySearchListResult,
+  type ExploratorySearchPaginationInput,
+  type ExploratorySearchRepeatView,
+} from './images/exploratory-image-search.service.js';
 import type {
+  ImportadorAttributeOption,
+  ImportadorCategoryOption,
+  ProposalCreateAttributeInput,
+  ProposalCreatePresentationInput,
   ProposalCreateVariantInput,
   ProposalUpdateAttributeInput,
+  ProposalUpdateCategoryInput,
   ProposalUpdatePresentationInput,
   ProposalUpdateProductInput,
+  ProposalUpdateVariantAxisInput,
   ProposalUpdateVariantInput,
 } from './proposals/importador-proposal.service.js';
+import {
+  ImagePreviewService,
+  type CandidatePreviewFile,
+  type CandidatePreviewView,
+} from './images/image-preview.service.js';
 
 const MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024;
 const SHUTDOWN_MESSAGE =
@@ -45,7 +80,20 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     private readonly manager: OpenCodeManagerService,
     private readonly client: OpenCodeClient,
     private readonly proposals: ImportadorProposalService,
+    private readonly fichaApproval: FichaApprovalService,
+    @Optional()
+    private readonly exploratoryImages?: ExploratoryImageSearchService,
+    @Optional()
+    private readonly imagePreviews?: ImagePreviewService,
+    @Optional()
+    private readonly productContext?: ImportadorProductContextService,
+    @Optional()
+    private readonly publisher?: ImportadorPublishService,
   ) {}
+
+  private async withFichaState(draft: ImportadorDraft): Promise<ImportadorDraftView> {
+    return this.fichaApproval.getDraftView(draft);
+  }
 
   async onApplicationBootstrap(): Promise<void> {
     if (!this.manager.isEnabled()) return;
@@ -102,9 +150,84 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     return this.manager.restart();
   }
 
-  async createDraft(name: string, initialMessage: string): Promise<ImportadorDraft> {
+  async createDraft(
+    name: string,
+    initialMessage: string,
+    options: { mode?: ImportadorWorkMode; productId?: number } = {},
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.store.create(name, initialMessage);
+    const mode = options.mode ?? 'new';
+    if (mode !== 'new' && mode !== 'reference' && mode !== 'existing-copy') {
+      throw new BadRequestException('Modo de trabajo del borrador inválido.');
+    }
+    if (mode === 'new') {
+      if (options.productId !== undefined) {
+        throw new BadRequestException(
+          'El modo producto nuevo no acepta un producto de referencia u original.',
+        );
+      }
+      return this.withFichaState(
+        await this.store.create(name, initialMessage, { workMode: 'new' }),
+      );
+    }
+    if (!options.productId) {
+      throw new BadRequestException(
+        mode === 'reference'
+          ? 'Selecciona un producto activo para usar como referencia.'
+          : 'Selecciona un producto activo para crear una copia editable.',
+      );
+    }
+    const productContext = this.requireProductContext();
+    const snapshot = await productContext.getActiveProductSnapshot(options.productId);
+    if (mode === 'reference') {
+      const draft = await this.store.create(name, initialMessage, {
+        workMode: 'reference',
+        referenceProduct: snapshot,
+        decisionHistory: [
+          {
+            action: 'draft_created_with_reference',
+            section: 'product',
+            entityId: String(snapshot.idProducto),
+            status: 'draft',
+            detail: `Producto de referencia: ${snapshot.nombre} (#${snapshot.idProducto}).`,
+          },
+        ],
+      });
+      return this.withFichaState(draft);
+    }
+    const seedProposal = await productContext.buildSeedProposal(snapshot);
+    const draft = await this.store.create(name, initialMessage, {
+      workMode: 'existing-copy',
+      originalProduct: snapshot,
+      structuredProposal: seedProposal,
+      decisionHistory: [
+        {
+          action: 'draft_created_from_existing_copy',
+          section: 'product',
+          entityId: String(snapshot.idProducto),
+          status: 'accepted',
+          detail: `Copia editable de ${snapshot.nombre} (#${snapshot.idProducto}); el producto original no se modifica.`,
+        },
+      ],
+    });
+    return this.withFichaState(draft);
+  }
+
+  async searchProducts(
+    search?: string,
+    limit?: number,
+  ): Promise<ImportadorProductOption[]> {
+    this.assertEnabled();
+    return this.requireProductContext().searchActiveProducts(search, limit);
+  }
+
+  private requireProductContext(): ImportadorProductContextService {
+    if (!this.productContext) {
+      throw new ServiceUnavailableException(
+        'La selección de productos del catálogo no está disponible.',
+      );
+    }
+    return this.productContext;
   }
 
   async listDrafts(): Promise<ImportadorDraftSummary[]> {
@@ -112,18 +235,18 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     return this.store.list();
   }
 
-  async getDraft(id: string): Promise<ImportadorDraft> {
+  async getDraft(id: string): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.store.get(id);
+    return this.withFichaState(await this.store.get(id));
   }
 
   async updateDraft(
     id: string,
     patch: { name?: string; initialMessage?: string },
     revision: number,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.store.update(id, patch, revision);
+    return this.withFichaState(await this.store.update(id, patch, revision));
   }
 
   async deleteDraft(id: string): Promise<void> {
@@ -131,7 +254,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     await this.store.delete(id);
   }
 
-  async addAttachment(id: string, file: Express.Multer.File): Promise<ImportadorDraft> {
+  async addAttachment(id: string, file: Express.Multer.File): Promise<ImportadorDraftView> {
     this.assertEnabled();
     if (!file?.buffer?.length) {
       throw new BadRequestException('No se envió ninguna imagen.');
@@ -147,13 +270,13 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       size: file.size,
       buffer: file.buffer,
     });
-    return this.store.get(id);
+    return this.withFichaState(await this.store.get(id));
   }
 
-  async removeAttachment(id: string, attachmentId: string): Promise<ImportadorDraft> {
+  async removeAttachment(id: string, attachmentId: string): Promise<ImportadorDraftView> {
     this.assertEnabled();
     await this.store.removeAttachment(id, attachmentId);
-    return this.store.get(id);
+    return this.withFichaState(await this.store.get(id));
   }
 
   async getAttachment(id: string, attachmentId: string): Promise<StoredAttachmentFile> {
@@ -170,7 +293,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
   async sendMessage(
     id: string,
     dto: EnviarMensajeDto,
-  ): Promise<{ runId: string; draft: ImportadorDraft }> {
+  ): Promise<{ runId: string; draft: ImportadorDraftView }> {
     return this.startRun({
       draftId: id,
       promptText: dto.text,
@@ -184,66 +307,256 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     id: string,
     mode: 'generate' | 'retry',
     attachmentIds?: string[],
-  ): Promise<{ runId: string; draft: ImportadorDraft }> {
+    options: { scope?: ProposalRegenerationScope; instruction?: string } = {},
+  ): Promise<{ runId: string; draft: ImportadorDraftView }> {
     const draft = await this.store.get(id);
+    const scope = options.scope ?? 'all';
+    if (scope !== 'all' && !draft.structuredProposal) {
+      throw new BadRequestException(
+        'No hay una ficha existente para regenerar una sección.',
+      );
+    }
     const ids =
       attachmentIds && attachmentIds.length > 0
         ? attachmentIds
         : draft.attachments.slice(-6).map((attachment) => attachment.id);
-    const prompt = await this.proposals.buildGenerationPrompt(draft, mode);
+    const prompt = await this.proposals.buildGenerationPrompt(draft, mode, options);
     return this.startRun({
       draftId: id,
       promptText: prompt,
       displayText:
         mode === 'retry'
           ? 'Solicitud de corrección de la propuesta estructurada.'
-          : 'Solicitud de propuesta estructurada.',
+          : scope === 'all'
+            ? 'Solicitud de propuesta estructurada.'
+            : `Solicitud de regeneración de sección (${scope}).`,
       role: 'system',
       attachmentIds: ids,
+      regenerationScope: scope,
+      instruction: options.instruction,
     });
+  }
+
+  async searchExploratoryImages(
+    draftId: string,
+    input: ExploratoryImageSearchInput,
+  ): Promise<ExploratoryImageSearchView> {
+    this.assertEnabled();
+    if (!this.exploratoryImages) {
+      throw new ServiceUnavailableException(
+        'La búsqueda exploratoria de imágenes no está disponible.',
+      );
+    }
+    return this.exploratoryImages.search(draftId, input);
+  }
+
+  async listExploratoryImageSearches(
+    draftId: string,
+    pagination: ExploratorySearchPaginationInput,
+  ): Promise<ExploratorySearchListResult> {
+    this.assertEnabled();
+    const service = this.requireExploratoryImages();
+    return service.listSearches(draftId, pagination);
+  }
+
+  async getExploratoryImageSearch(
+    draftId: string,
+    searchId: string,
+  ): Promise<ExploratorySearchDetailView> {
+    this.assertEnabled();
+    const service = this.requireExploratoryImages();
+    return service.getSearchDetail(draftId, searchId);
+  }
+
+  async repeatExploratoryImageSearch(
+    draftId: string,
+    searchId: string,
+    input: { idempotencyKey: string; maxResults?: number },
+  ): Promise<ExploratorySearchRepeatView> {
+    this.assertEnabled();
+    const service = this.requireExploratoryImages();
+    return service.repeatSearch(draftId, searchId, input);
+  }
+
+  async discardExploratoryImageCandidate(
+    draftId: string,
+    searchId: string,
+    candidateId: string,
+    input: { expectedRevision: number; idempotencyKey: string },
+  ): Promise<ExploratorySearchDiscardView> {
+    this.assertEnabled();
+    const service = this.requireExploratoryImages();
+    return service.discardCandidate(draftId, searchId, candidateId, input);
+  }
+
+  private requireExploratoryImages(): ExploratoryImageSearchService {
+    if (!this.exploratoryImages) {
+      throw new ServiceUnavailableException(
+        'La búsqueda exploratoria de imágenes no está disponible.',
+      );
+    }
+    return this.exploratoryImages;
+  }
+
+  async requestImageCandidatePreview(
+    draftId: string,
+    searchId: string,
+    candidateId: string,
+    input: {
+      idempotencyKey: string;
+      origin?: {
+        provider: string;
+        providerResultId: string;
+        modality: 'text' | 'visual' | 'combined';
+      } | null;
+    },
+  ): Promise<CandidatePreviewView> {
+    this.assertEnabled();
+    const service = this.requireImagePreviews();
+    return service.requestPreview(draftId, searchId, candidateId, input);
+  }
+
+  async getImageCandidatePreview(
+    draftId: string,
+    searchId: string,
+    candidateId: string,
+  ): Promise<CandidatePreviewFile> {
+    this.assertEnabled();
+    const service = this.requireImagePreviews();
+    return service.getPreviewFile(draftId, searchId, candidateId);
+  }
+
+  private requireImagePreviews(): ImagePreviewService {
+    if (!this.imagePreviews) {
+      throw new ServiceUnavailableException(
+        'La previsualización de imágenes no está disponible.',
+      );
+    }
+    return this.imagePreviews;
+  }
+
+  async listCategoryOptions(): Promise<ImportadorCategoryOption[]> {
+    this.assertEnabled();
+    return this.proposals.listCategoryOptions();
+  }
+
+  async listAttributeOptions(): Promise<ImportadorAttributeOption[]> {
+    this.assertEnabled();
+    return this.proposals.listAttributeOptions();
+  }
+
+  async createProposalAttribute(
+    id: string,
+    input: ProposalCreateAttributeInput,
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.createAttribute(id, input));
   }
 
   async updateProposalProduct(
     id: string,
     input: ProposalUpdateProductInput,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.proposals.updateProduct(id, input);
+    return this.withFichaState(await this.proposals.updateProduct(id, input));
+  }
+
+  async updateProposalCategory(
+    id: string,
+    input: ProposalUpdateCategoryInput,
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.updateCategory(id, input));
+  }
+
+  async updateProposalVariantAxis(
+    id: string,
+    input: ProposalUpdateVariantAxisInput,
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.updateVariantAxis(id, input));
   }
 
   async updateProposalAttribute(
     id: string,
     attributeId: string,
     input: ProposalUpdateAttributeInput,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.proposals.updateAttribute(id, attributeId, input);
+    return this.withFichaState(
+      await this.proposals.updateAttribute(id, attributeId, input),
+    );
   }
 
   async updateProposalVariant(
     id: string,
     variantId: string,
     input: ProposalUpdateVariantInput,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.proposals.updateVariant(id, variantId, input);
+    return this.withFichaState(
+      await this.proposals.updateVariant(id, variantId, input),
+    );
   }
 
   async createProposalVariant(
     id: string,
     input: ProposalCreateVariantInput,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.proposals.createVariant(id, input);
+    return this.withFichaState(await this.proposals.createVariant(id, input));
+  }
+
+  async createProposalPresentation(
+    id: string,
+    input: ProposalCreatePresentationInput,
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.createPresentation(id, input));
   }
 
   async updateProposalPresentation(
     id: string,
     presentationId: string,
     input: ProposalUpdatePresentationInput,
-  ): Promise<ImportadorDraft> {
+  ): Promise<ImportadorDraftView> {
     this.assertEnabled();
-    return this.proposals.updatePresentation(id, presentationId, input);
+    return this.withFichaState(
+      await this.proposals.updatePresentation(id, presentationId, input),
+    );
+  }
+
+  async approveFicha(
+    id: string,
+    actor: AuthUser,
+    input: ApproveFichaInput = {},
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.fichaApproval.approve(id, actor, input);
+  }
+
+  async listFichaSnapshots(id: string): Promise<FichaSnapshot[]> {
+    this.assertEnabled();
+    return this.fichaApproval.listSnapshots(id);
+  }
+
+  async getFichaSnapshot(id: string, snapshotId: string): Promise<FichaSnapshot> {
+    this.assertEnabled();
+    return this.fichaApproval.getSnapshot(id, snapshotId);
+  }
+
+  async publishProduct(
+    id: string,
+    actor: AuthUser,
+    input: PublicarProductoDto,
+  ): Promise<PublicarProductoResult> {
+    this.assertEnabled();
+    if (!this.publisher) {
+      throw new ServiceUnavailableException(
+        'La publicación de productos desde el importador no está disponible.',
+      );
+    }
+    return this.publisher.publish(id, actor, input);
   }
 
   private async startRun(input: {
@@ -252,7 +565,9 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     displayText: string;
     role: 'user' | 'system';
     attachmentIds: string[];
-  }): Promise<{ runId: string; draft: ImportadorDraft }> {
+    regenerationScope?: ProposalRegenerationScope;
+    instruction?: string;
+  }): Promise<{ runId: string; draft: ImportadorDraftView }> {
     this.assertEnabled();
     await this.ensureReady();
 
@@ -278,11 +593,12 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     const session = await this.ensureSessionInternal(input.draftId);
     const current = await this.store.get(input.draftId);
     let promptText = input.promptText;
-    if (input.role === 'user' && (session.created || current.sessionRebuilt)) {
+    if (input.role === 'user') {
+      const draftContext = this.proposals.buildUserMessageContext(current);
       const catalogContext = await this.proposals.buildCatalogContext();
       promptText = current.sessionRebuilt
-        ? this.withRecoveredContext(current, input.promptText, catalogContext)
-        : this.withCatalogContext(catalogContext, input.promptText);
+        ? this.withRecoveredContext(current, input.promptText, catalogContext, draftContext)
+        : this.withCatalogContext(catalogContext, input.promptText, draftContext);
     }
 
     const runId = `run_${randomUUID()}`;
@@ -310,9 +626,12 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       sessionId: session.sessionId,
       promptText,
       files,
+      regenerationScope: input.regenerationScope,
+      instruction: input.instruction,
+      baseRevision: draft.revision,
     });
 
-    return { runId, draft: updated };
+    return { runId, draft: await this.withFichaState(updated) };
   }
 
   async cancel(id: string): Promise<{ status: 'cancelled' }> {
@@ -366,6 +685,9 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     sessionId: string;
     promptText: string;
     files: Array<{ uri: string; name: string }>;
+    regenerationScope?: ProposalRegenerationScope;
+    instruction?: string;
+    baseRevision?: number;
   }): Promise<void> {
     const timeoutMs = 180_000;
     try {
@@ -379,13 +701,20 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       if (input.run.status !== 'running') return;
 
       const messageId = `msg_${randomUUID()}`;
-      const draftBefore = await this.store.get(input.draftId);
-      const ingest = await this.proposals.ingest(draftBefore, reply.text, messageId);
+      const sourceRevision =
+        input.baseRevision ?? (await this.store.get(input.draftId)).revision;
+      const prepared = await this.proposals.prepareProposalResponse(
+        reply.text,
+        messageId,
+        input.regenerationScope ?? 'all',
+      );
 
-      input.run.status = 'done';
-      input.run.finishedAt = new Date().toISOString();
+      if (input.run.status !== 'running') return;
+
+      let applied = false;
       await this.store.mutate(input.draftId, (draft) => {
         if (draft.activeRunId !== input.run.id) return;
+        const ingest = this.proposals.mergePreparedProposal(draft, prepared);
         draft.messages.push({
           id: messageId,
           role: 'assistant',
@@ -418,13 +747,35 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
             lastWarnings: ingest.warnings,
             attempts: 0,
           };
+          this.fichaApproval.syncApprovalAfterChange(draft);
+          this.store.appendDecisionHistory(draft, {
+            action:
+              input.regenerationScope && input.regenerationScope !== 'all'
+                ? 'proposal_section_regenerated'
+                : 'proposal_generated',
+            section: input.regenerationScope ?? 'all',
+            status: 'proposed',
+            detail:
+              (input.instruction?.trim()
+                ? `Instrucción: ${input.instruction.trim().slice(0, 300)}`
+                : null) ??
+              (draft.revision !== sourceRevision
+                ? `Fusión aplicada sobre la revisión vigente (lectura inicial ${sourceRevision}).`
+                : null),
+          });
         }
 
         draft.status = 'idle';
         draft.activeRunId = null;
         draft.lastError = null;
         draft.sessionRebuilt = false;
+        applied = true;
       });
+      if (!applied) return;
+      if (input.run.status === 'running') {
+        input.run.status = 'done';
+        input.run.finishedAt = new Date().toISOString();
+      }
     } catch (error) {
       if (input.run.status !== 'running') return;
       const interrupted = this.shuttingDown || this.manager.isStopping();
@@ -435,22 +786,28 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       if (!interrupted) {
         this.logger.warn(`Fallo la operación ${input.run.id}: ${message}`);
       }
-      await this.store.mutate(input.draftId, (draft) => {
-        if (draft.activeRunId !== input.run.id) return;
-        draft.status = 'error';
-        draft.activeRunId = null;
-        draft.lastError = message;
-        draft.messages.push({
-          id: `msg_${randomUUID()}`,
-          role: 'system',
-          text: interrupted
-            ? SHUTDOWN_MESSAGE
-            : `No se pudo completar la operación: ${message}`,
-          createdAt: new Date().toISOString(),
-          attachmentIds: [],
-          error: message,
+      try {
+        await this.store.mutate(input.draftId, (draft) => {
+          if (draft.activeRunId !== input.run.id) return;
+          draft.status = 'error';
+          draft.activeRunId = null;
+          draft.lastError = message;
+          draft.messages.push({
+            id: `msg_${randomUUID()}`,
+            role: 'system',
+            text: interrupted
+              ? SHUTDOWN_MESSAGE
+              : `No se pudo completar la operación: ${message}`,
+            createdAt: new Date().toISOString(),
+            attachmentIds: [],
+            error: message,
+          });
         });
-      });
+      } catch (cleanupError) {
+        this.logger.error(
+          `No se pudo persistir el estado de error del run ${input.run.id}: ${this.friendlyError(cleanupError)}`,
+        );
+      }
     }
   }
 
@@ -527,10 +884,17 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     return results;
   }
 
-  private withCatalogContext(context: string, nextText: string): string {
+  private withCatalogContext(
+    context: string,
+    nextText: string,
+    draftContext: string,
+  ): string {
     return [
       '[CONTEXTO DE CATÁLOGO (solo lectura)]',
       context,
+      '',
+      '[MODO Y ESTADO ACTUAL DEL BORRADOR (persistido; incluye decisiones humanas)]',
+      draftContext,
       '',
       '[MENSAJE DEL USUARIO]',
       nextText,
@@ -541,6 +905,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     draft: ImportadorDraft,
     nextText: string,
     catalogContext: string,
+    draftContext: string,
   ): string {
     const recent = draft.messages
       .slice(-8)
@@ -555,6 +920,9 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
       '',
       '[CONTEXTO DE CATÁLOGO (solo lectura)]',
       catalogContext,
+      '',
+      '[MODO Y ESTADO ACTUAL DEL BORRADOR (persistido; incluye decisiones humanas)]',
+      draftContext,
       '',
       '[MENSAJE NUEVO]',
       nextText,

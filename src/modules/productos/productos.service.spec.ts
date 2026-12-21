@@ -458,6 +458,7 @@ describe('ProductosService', () => {
         precios: [
           {
             idPrecio: 7,
+            precioComercial: new Prisma.Decimal('12.5000'),
             precioUnitario: new Prisma.Decimal('12.5000'),
             estado: EstadoGenerico.Activo,
           },
@@ -512,6 +513,49 @@ describe('ProductosService', () => {
       );
       expect(resultado.precioPrincipal).toBe('12.5');
       expect(resultado.estadoPrecioPrincipal).toBe(EstadoGenerico.Activo);
+    });
+
+    it('saves the commercial price and derives the reference unit price for a PACK', async () => {
+      const prisma = makePrisma();
+      bloquear(prisma);
+      prisma.tx.presentacion.create.mockResolvedValue({ idPresentacion: 5 });
+      prisma.tx.precioPresentacion.create.mockResolvedValue({ idPrecio: 7 });
+      prisma.tx.presentacion.findFirst.mockResolvedValue(
+        filaPresentacion({
+          nombre: 'docena',
+          unidadesReferencia: 12,
+          salto: 12,
+          minimo: 12,
+          precios: [
+            {
+              idPrecio: 7,
+              precioComercial: new Prisma.Decimal('8.0000'),
+              precioUnitario: new Prisma.Decimal('0.6667'),
+              estado: EstadoGenerico.Activo,
+            },
+          ],
+        }),
+      );
+
+      const service = makeService(prisma);
+      const resultado = await service.crearPresentacion(10, {
+        nombre: 'docena',
+        unidadesReferencia: 12,
+        salto: 12,
+        minimo: 12,
+        precioComercial: '8',
+      });
+
+      expect(prisma.tx.precioPresentacion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            precioComercial: new Prisma.Decimal('8'),
+            precioUnitario: new Prisma.Decimal('0.6667'),
+          }),
+        }),
+      );
+      expect(resultado.precioPrincipal).toBe('0.6667');
+      expect(resultado.precioComercialPrincipal).toBe('8');
     });
 
     it('rejects minimo not being a multiple of salto before touching the database', async () => {
@@ -603,6 +647,7 @@ describe('ProductosService', () => {
             precios: [
               {
                 idPrecio: 7,
+                precioComercial: new Prisma.Decimal('9.9900'),
                 precioUnitario: new Prisma.Decimal('9.9900'),
                 estado: EstadoGenerico.Activo,
               },
@@ -654,6 +699,7 @@ describe('ProductosService', () => {
             precios: [
               {
                 idPrecio: 7,
+                precioComercial: new Prisma.Decimal('12.5000'),
                 precioUnitario: new Prisma.Decimal('12.5000'),
                 estado: EstadoGenerico.Inactivo,
               },
@@ -708,6 +754,9 @@ describe('ProductosService', () => {
       bloquear(prisma);
       prisma.tx.presentacion.findFirst.mockResolvedValueOnce({
         idPresentacion: 5,
+        unidadesReferencia: 100,
+        salto: 10,
+        minimo: 20,
         principal: false,
         estado: EstadoGenerico.Inactivo,
       });
@@ -727,6 +776,9 @@ describe('ProductosService', () => {
       prisma.tx.presentacion.findFirst
         .mockResolvedValueOnce({
           idPresentacion: 5,
+          unidadesReferencia: 100,
+          salto: 10,
+          minimo: 20,
           principal: false,
           estado: EstadoGenerico.Inactivo,
         })
@@ -820,6 +872,7 @@ describe('ProductosService', () => {
         idPrecio: 7,
         idListaPrecio: 60,
         idPresentacion: 5,
+        precioComercial: new Prisma.Decimal('0.1800'),
         precioUnitario: new Prisma.Decimal('0.1800'),
         estado: EstadoGenerico.Activo,
         presentacion: { nombre: 'Bolsa x 100' },
@@ -1079,6 +1132,9 @@ describe('ProductosService', () => {
       prisma.tx.presentacion.findFirst.mockResolvedValue({
         idPresentacion: 5,
         estado: EstadoGenerico.Activo,
+        unidadesReferencia: 1,
+        salto: 1,
+        minimo: 1,
       });
       prisma.tx.precioPresentacion.findUnique.mockResolvedValue(null);
       prisma.tx.precioPresentacion.create.mockResolvedValue(filaPrecio());
@@ -1112,6 +1168,9 @@ describe('ProductosService', () => {
       prisma.tx.presentacion.findFirst.mockResolvedValue({
         idPresentacion: 5,
         estado: EstadoGenerico.Activo,
+        unidadesReferencia: 1,
+        salto: 1,
+        minimo: 1,
       });
       prisma.tx.precioPresentacion.findUnique.mockResolvedValue({ idPrecio: 7 });
 
@@ -1135,6 +1194,9 @@ describe('ProductosService', () => {
       prisma.tx.presentacion.findFirst.mockResolvedValue({
         idPresentacion: 5,
         estado: EstadoGenerico.Activo,
+        unidadesReferencia: 1,
+        salto: 1,
+        minimo: 1,
       });
 
       const service = makeService(prisma);
@@ -1152,6 +1214,9 @@ describe('ProductosService', () => {
       prisma.tx.presentacion.findFirst.mockResolvedValue({
         idPresentacion: 5,
         estado: EstadoGenerico.Inactivo,
+        unidadesReferencia: 1,
+        salto: 1,
+        minimo: 1,
       });
       await expect(
         service.crearPrecioPresentacion(10, 60, {
@@ -1179,9 +1244,15 @@ describe('ProductosService', () => {
       const prisma = makePrisma();
       bloquear(prisma);
       prisma.tx.listaPrecio.findFirst.mockResolvedValue({ idListaPrecio: 60 });
-      prisma.tx.precioPresentacion.findFirst.mockResolvedValue({ idPrecio: 7 });
+      prisma.tx.precioPresentacion.findFirst.mockResolvedValue({
+        idPrecio: 7,
+        presentacion: { unidadesReferencia: 1, salto: 1, minimo: 1 },
+      });
       prisma.tx.precioPresentacion.update.mockResolvedValue(
-        filaPrecio({ precioUnitario: new Prisma.Decimal('0.2300') }),
+        filaPrecio({
+          precioComercial: new Prisma.Decimal('0.2300'),
+          precioUnitario: new Prisma.Decimal('0.2300'),
+        }),
       );
 
       const service = makeService(prisma);

@@ -45,6 +45,8 @@ const ITEM_SELECT = {
   idListaPrecio: true,
   cantidad: true,
   precioUnitario: true,
+  precioComercial: true,
+  unidadesReferencia: true,
   totalLinea: true,
   saltoUsado: true,
   minimoUsado: true,
@@ -121,6 +123,7 @@ interface FilaCarritoPedido {
   lista_estado: EstadoGenerico;
   presentacion_id_producto: number;
   presentacion_nombre: string;
+  unidades_referencia: number;
   salto: number;
   minimo: number;
   presentacion_estado: EstadoGenerico;
@@ -131,6 +134,7 @@ interface FilaCarritoPedido {
   categoria_estado: EstadoGenerico;
   atributo_nombre: string | null;
   valor_atributo: string | null;
+  precio_comercial: Prisma.Decimal | null;
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
 }
@@ -189,6 +193,8 @@ function mapearItem(item: ItemRow): PedidoItemDto {
     idListaPrecio: item.idListaPrecio,
     cantidad: item.cantidad,
     precioUnitario: item.precioUnitario.toString(),
+    precioComercial: item.precioComercial?.toString() ?? null,
+    unidadesReferencia: item.unidadesReferencia ?? null,
     totalLinea: item.totalLinea.toString(),
     saltoUsado: item.saltoUsado,
     minimoUsado: item.minimoUsado,
@@ -358,6 +364,7 @@ export class PedidosService {
                p.id_presentacion,
                p.id_producto AS presentacion_id_producto,
                p.nombre AS presentacion_nombre,
+               p.unidades_referencia,
                p.salto,
                p.minimo,
                p.estado AS presentacion_estado,
@@ -368,6 +375,7 @@ export class PedidosService {
                cat.estado AS categoria_estado,
                ap.nombre AS atributo_nombre,
                va.valor AS valor_atributo,
+               pp.precio_comercial,
                pp.precio_unitario,
                pp.estado AS precio_estado
           FROM carrito_detalle d
@@ -446,12 +454,25 @@ export class PedidosService {
             estado: fila.lista_estado,
           },
           precio:
-            fila.precio_unitario !== null && fila.precio_estado !== null
-              ? { precioUnitario: fila.precio_unitario, estado: fila.precio_estado }
+            fila.precio_comercial !== null &&
+            fila.precio_unitario !== null &&
+            fila.precio_estado !== null
+              ? {
+                  precioComercial: fila.precio_comercial,
+                  precioUnitario: fila.precio_unitario,
+                  estado: fila.precio_estado,
+                }
               : null,
         });
 
-        const totalLinea = calcularTotalLinea(fila.cantidad, precioUnitario);
+        if (fila.precio_comercial === null) {
+          throw new Error('La línea validada no tiene precio comercial.');
+        }
+        const totalLinea = calcularTotalLinea(fila.cantidad, fila.precio_comercial, {
+          unidadesReferencia: fila.unidades_referencia,
+          salto: fila.salto,
+          minimo: fila.minimo,
+        });
         total = total.plus(totalLinea);
 
         lineas.push({
@@ -459,6 +480,8 @@ export class PedidosService {
           idPresentacion: fila.id_presentacion,
           idListaPrecio: fila.id_lista_precio,
           cantidad: fila.cantidad,
+          precioComercial: fila.precio_comercial,
+          unidadesReferencia: fila.unidades_referencia,
           precioUnitario,
           totalLinea,
           saltoUsado: fila.salto,
@@ -496,7 +519,8 @@ export class PedidosService {
       const valores = lineas.map(
         (linea) => Prisma.sql`(
           ${pedido.id_pedido}, ${linea.idVariante}, ${linea.idPresentacion},
-          ${linea.idListaPrecio}, ${linea.cantidad}, ${linea.precioUnitario},
+          ${linea.idListaPrecio}, ${linea.cantidad}, ${linea.precioComercial},
+          ${linea.unidadesReferencia}, ${linea.precioUnitario},
           ${linea.totalLinea}, ${linea.saltoUsado}, ${linea.minimoUsado},
           ${linea.presentacionNombre}, ${linea.listaPrecioNombre},
           ${linea.nombreProductoSnapshot}, ${linea.skuSnapshot},
@@ -506,7 +530,8 @@ export class PedidosService {
       const creados = await tx.$queryRaw<FilaDetalleCreado[]>(Prisma.sql`
         INSERT INTO pedido_detalle (
           id_pedido, id_variante, id_presentacion, id_lista_precio, cantidad,
-          precio_unitario, total_linea, salto_usado, minimo_usado,
+          precio_comercial, unidades_referencia, precio_unitario, total_linea,
+          salto_usado, minimo_usado,
           presentacion_nombre, lista_precio_nombre, nombre_producto_snapshot, sku_snapshot,
           nombre_atributo_principal_snapshot, valor_atributo_principal_snapshot
         ) VALUES ${Prisma.join(valores)}
@@ -527,6 +552,8 @@ export class PedidosService {
           idListaPrecio: linea.idListaPrecio,
           cantidad: linea.cantidad,
           precioUnitario: linea.precioUnitario.toString(),
+          precioComercial: linea.precioComercial?.toString() ?? null,
+          unidadesReferencia: linea.unidadesReferencia ?? null,
           totalLinea: linea.totalLinea.toString(),
           saltoUsado: linea.saltoUsado,
           minimoUsado: linea.minimoUsado,

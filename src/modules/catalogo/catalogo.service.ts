@@ -81,6 +81,7 @@ type FilaListaPrecio = {
   minimo: number;
   principal: boolean;
   presentacion_orden: number;
+  precio_comercial: Prisma.Decimal | string | null;
   precio_unitario: Prisma.Decimal | string | null;
 };
 
@@ -277,13 +278,18 @@ export class CatalogoService {
 
       const precio =
         filaLista.precio_unitario !== null ? new Prisma.Decimal(filaLista.precio_unitario) : null;
+      const precioComercial =
+        filaLista.precio_comercial !== null && filaLista.precio_comercial !== undefined
+          ? new Prisma.Decimal(filaLista.precio_comercial)
+          : precio?.mul(filaLista.unidades_referencia) ?? null;
       const disponible = precio !== null;
 
       lista.precios.push({
         idPresentacion: filaLista.id_presentacion,
         disponible,
+        precioComercial: precioComercial?.toString() ?? null,
         precioUnitario: precio?.toString() ?? null,
-        precioReferencia: precio?.mul(filaLista.unidades_referencia).toString() ?? null,
+        precioReferencia: precioComercial?.toString() ?? null,
       });
 
       if (
@@ -540,6 +546,7 @@ export class CatalogoService {
                      'minimo', pres.minimo,
                      'principal', pres.principal,
                      'presentacion_orden', pres.orden,
+                     'precio_comercial', pp.precio_comercial::text,
                      'precio_unitario', pp.precio_unitario::text
                    )
                    ORDER BY lp.orden ASC, lp.id_lista_precio ASC,

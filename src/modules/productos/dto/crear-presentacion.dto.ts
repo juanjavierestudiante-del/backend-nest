@@ -55,14 +55,27 @@ export class CrearPresentacionDto {
   @Min(0)
   orden?: number;
 
-  @ApiProperty({
-    description: 'Precio por unidad física en la lista principal (string, hasta 4 decimales)',
+  @ApiPropertyOptional({
+    description: 'Precio comercial de la presentación (por paquete en PACK; por unidad en el resto)',
+    example: '8.0000',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Matches(DECIMAL_POSITIVO_12_4, {
+    message: 'precioComercial debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
+  })
+  precioComercial?: string;
+
+  @ApiPropertyOptional({
+    description: 'Compatibilidad: precio por unidad física en la lista principal (string, hasta 4 decimales)',
     example: '12.5000',
   })
+  @IsOptional()
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @Matches(DECIMAL_POSITIVO_12_4, {
     message: 'precioPrincipal debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
   })
-  precioPrincipal!: string;
+  precioPrincipal?: string;
 }

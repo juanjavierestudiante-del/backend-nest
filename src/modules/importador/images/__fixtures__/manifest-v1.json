@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "id": "prep_11111111-1111-4111-8111-111111111111",
+  "target": {
+    "kind": "draft",
+    "draftId": "imp_legacy"
+  },
+  "status": "open",
+  "revision": 2,
+  "fichaFingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-02T00:00:00.000Z",
+  "closedAt": null,
+  "references": [
+    {
+      "id": "ref_1",
+      "fileId": "file_ref_1",
+      "originalName": "referencia.jpg",
+      "mime": "image/jpeg",
+      "size": 100,
+      "sha256": null,
+      "sourceAttachmentId": "att_1",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "searches": [
+    {
+      "id": "search_1",
+      "purpose": "definitive",
+      "mode": "visual",
+      "similarity": "exact",
+      "text": null,
+      "referenceId": "ref_1",
+      "target": {
+        "kind": "gallery",
+        "variantId": null
+      },
+      "provider": "fixture",
+      "executionMode": "visual_only",
+      "fichaFingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "cand_1",
+      "searchId": "search_1",
+      "provider": "fixture",
+      "external": {
+        "provider": "fixture",
+        "providerResultId": "legacy-result-1",
+        "sourcePageUrl": "https://fixture.invalid/products/legacy",
+        "originalImageUrl": "https://fixture.invalid/images/legacy.jpg"
+      },
+      "title": "Globo legado",
+      "author": "Fixture",
+      "thumbnail": {
+        "fileId": "thumb_legacy",
+        "mime": "image/jpeg",
+        "size": 120,
+        "sha256": null
+      },
+      "match": {
+        "quality": "exact",
+        "score": 0.9,
+        "labels": ["globo"]
+      },
+      "license": {
+        "status": "unknown",
+        "name": null,
+        "url": null,
+        "attribution": null
+      },
+      "status": "available",
+      "discardedAt": null,
+      "fichaFingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "selections": [
+    {
+      "id": "sel_1",
+      "candidateId": "cand_1",
+      "searchId": "search_1",
+      "target": {
+        "kind": "gallery",
+        "variantId": null
+      },
+      "order": 1,
+      "isPrimary": true,
+      "status": "active",
+      "original": {
+        "provider": "fixture",
+        "providerResultId": "legacy-result-1",
+        "sourcePageUrl": "https://fixture.invalid/products/legacy",
+        "originalImageUrl": "https://fixture.invalid/images/legacy.jpg"
+      },
+      "license": {
+        "status": "unknown",
+        "name": null,
+        "url": null,
+        "attribution": null
+      },
+      "storedFile": null,
+      "fichaFingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "removedAt": null
+    }
+  ],
+  "operations": [
+    {
+      "key": "legacy-operation-1",
+      "action": "record_search",
+      "revision": 1,
+      "result": {
+        "searchId": "search_1"
+      },
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ]
+}

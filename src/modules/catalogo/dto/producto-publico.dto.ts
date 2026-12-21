@@ -28,12 +28,18 @@ export class PrecioListaPublicoDto {
   @ApiProperty() idPresentacion!: number;
   @ApiProperty({ description: 'true si la lista tiene un precio activo para la presentación.' })
   disponible!: boolean;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Precio comercial de la presentación (por paquete en PACK; por unidad en el resto).',
+  })
+  precioComercial!: string | null;
   @ApiPropertyOptional({ type: String, nullable: true })
   precioUnitario!: string | null;
   @ApiPropertyOptional({
     type: String,
     nullable: true,
-    description: 'unidadesReferencia × precioUnitario; null si no está disponible.',
+    description: 'Precio comercial de una presentación; null si no está disponible.',
   })
   precioReferencia!: string | null;
 }

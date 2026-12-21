@@ -16,7 +16,20 @@ export class CambiarEstadoPresentacionDto {
 
   @ApiPropertyOptional({
     description:
-      'Precio por unidad física en la lista principal; solo al activar una presentación sin precio',
+      'Precio comercial de la presentación en la lista principal; solo al activar una presentación sin precio',
+    example: '8.0000',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Matches(DECIMAL_POSITIVO_12_4, {
+    message: 'precioComercial debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
+  })
+  precioComercial?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Compatibilidad: precio por unidad física en la lista principal; solo al activar una presentación sin precio',
     example: '12.5000',
   })
   @IsOptional()

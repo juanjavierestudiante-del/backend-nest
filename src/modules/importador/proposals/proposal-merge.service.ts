@@ -26,6 +26,14 @@ export interface ProposalMergeResult {
   warnings: string[];
 }
 
+export type ProposalSectionScope =
+  | 'all'
+  | 'product'
+  | 'attributes'
+  | 'variants'
+  | 'colors'
+  | 'presentations';
+
 @Injectable()
 export class ProposalMergeService {
   merge(
@@ -70,16 +78,74 @@ export class ProposalMergeService {
     };
   }
 
+  /**
+   * Partial regeneration: only the selected section is merged; all other
+   * sections are kept byte-for-byte from the existing proposal and every
+   * human decision remains protected by the same merge rules.
+   */
+  mergeSection(
+    existing: StructuredProposal,
+    incoming: StructuredProposal,
+    scope: ProposalSectionScope,
+  ): ProposalMergeResult {
+    if (scope === 'all') return this.merge(existing, incoming);
+    const warnings: string[] = [];
+    const now = new Date().toISOString();
+    const result: StructuredProposal = JSON.parse(JSON.stringify(existing)) as StructuredProposal;
+    result.generatedAt = incoming.generatedAt;
+    result.sourceMessageId = incoming.sourceMessageId;
+    if (scope === 'product') {
+      result.product = this.mergeProduct(existing.product, incoming.product, warnings);
+    } else if (scope === 'attributes') {
+      result.attributes = this.mergeAttributes(
+        existing.attributes,
+        incoming.attributes,
+        warnings,
+        now,
+      );
+    } else if (scope === 'variants' || scope === 'colors') {
+      if (scope === 'variants') {
+        result.variantAxis = this.mergeAxis(
+          existing.variantAxis,
+          incoming.variantAxis,
+          warnings,
+        );
+      }
+      result.variants = this.mergeVariants(
+        existing.variants,
+        incoming.variants,
+        warnings,
+        now,
+      );
+    } else if (scope === 'presentations') {
+      result.presentations = this.mergePresentations(
+        existing.presentations,
+        incoming.presentations,
+        warnings,
+        now,
+      );
+    }
+    result.validation = {
+      valid: true,
+      errors: [],
+      warnings: [...new Set(warnings)],
+      checkedAt: now,
+    };
+    return { proposal: result, warnings: [...new Set(warnings)] };
+  }
+
   private mergeProduct(
     existing: ProposalProduct,
     incoming: ProposalProduct,
     warnings: string[],
   ): ProposalProduct {
+    const category = this.mergeCategory(existing.category, incoming.category, warnings);
     const changed = !this.sameProduct(existing, incoming);
     if (USER_DECISIONS.has(existing.status)) {
       if (!changed) {
         return {
           ...existing,
+          category,
           mergeStatus: existing.pendingSuggestion ? 'conflict' : 'unchanged',
           pendingSuggestion: existing.pendingSuggestion,
         };
@@ -89,17 +155,55 @@ export class ProposalMergeService {
       );
       return {
         ...existing,
+        category,
         mergeStatus: 'conflict',
         pendingSuggestion: this.toProductSuggestion(incoming),
       };
     }
     return {
       ...incoming,
+      category,
       editedName: existing.editedName,
       editedShortDescription: existing.editedShortDescription,
+      editedBrand: existing.editedBrand,
+      editedDescription: existing.editedDescription,
       status: existing.status === 'needs_confirmation' ? 'needs_confirmation' : incoming.status,
       mergeStatus: 'updated',
       pendingSuggestion: null,
+    };
+  }
+
+  private mergeCategory(
+    existing: ProposalProduct['category'],
+    incoming: ProposalProduct['category'],
+    warnings: string[],
+  ): ProposalProduct['category'] {
+    if (!USER_DECISIONS.has(existing.status)) {
+      return {
+        ...incoming,
+        pendingSuggestion: null,
+      };
+    }
+    const changed = !this.sameCategory(existing, incoming);
+    if (!changed) {
+      return {
+        ...existing,
+        mergeStatus: 'unchanged',
+        pendingSuggestion: null,
+      };
+    }
+    warnings.push(
+      'El agente propuso otra categoría distinta; se conservó tu decisión y la sugerencia quedó pendiente.',
+    );
+    return {
+      ...existing,
+      mergeStatus: 'conflict',
+      pendingSuggestion: {
+        name: incoming.name,
+        slug: incoming.slug,
+        idCategoria: incoming.idCategoria,
+        reason: incoming.reason,
+      },
     };
   }
 
@@ -109,14 +213,32 @@ export class ProposalMergeService {
     warnings: string[],
   ): ProposalVariantAxis {
     const changed =
-      normalizeKey(existing.attributeName ?? '') !== normalizeKey(incoming.attributeName ?? '');
+      normalizeKey(existing.attributeName ?? '') !== normalizeKey(incoming.attributeName ?? '') ||
+      Boolean(existing.noVariantsConfirmed) !== Boolean(incoming.noVariantsConfirmed);
     if (USER_DECISIONS.has(existing.status)) {
-      if (!changed) return { ...existing, mergeStatus: 'unchanged' };
-      warnings.push('El agente propuso otro eje de variantes; se conservó tu decisión.');
-      return { ...existing, mergeStatus: 'conflict' };
+      if (!changed) {
+        return {
+          ...existing,
+          mergeStatus: existing.pendingSuggestion ? 'conflict' : 'unchanged',
+          pendingSuggestion: existing.pendingSuggestion ?? null,
+        };
+      }
+      warnings.push(
+        'El agente propuso otro eje de variantes; se conservó tu decisión y la sugerencia quedó pendiente.',
+      );
+      return {
+        ...existing,
+        mergeStatus: 'conflict',
+        pendingSuggestion: {
+          attributeName: incoming.attributeName,
+          noVariantsConfirmed: incoming.noVariantsConfirmed === true,
+          reason: incoming.reason,
+        },
+      };
     }
     return {
       ...incoming,
+      noVariantsConfirmed: existing.noVariantsConfirmed ?? incoming.noVariantsConfirmed ?? false,
       status: existing.status === 'needs_confirmation' ? 'needs_confirmation' : incoming.status,
       mergeStatus: 'updated',
     };
@@ -290,7 +412,21 @@ export class ProposalMergeService {
       if (same) {
         used.add(same.id);
         if (USER_DECISIONS.has(same.status)) {
-          merged.push({ ...same, mergeStatus: 'unchanged' });
+          if (this.samePresentation(same, proposal)) {
+            merged.push({
+              ...same,
+              mergeStatus: same.pendingSuggestion ? 'conflict' : 'unchanged',
+            });
+          } else {
+            warnings.push(
+              `El agente propuso cambios en la presentación "${proposal.name}"; se conservó tu decisión y la sugerencia quedó pendiente.`,
+            );
+            merged.push({
+              ...same,
+              mergeStatus: 'conflict',
+              pendingSuggestion: this.toPresentationSuggestion(proposal),
+            });
+          }
         } else {
           merged.push({
             ...proposal,
@@ -300,11 +436,18 @@ export class ProposalMergeService {
             mergeStatus: 'updated',
             createdAt: same.createdAt,
             updatedAt: now,
+            pendingSuggestion: null,
           });
         }
         continue;
       }
-      merged.push({ ...proposal, mergeStatus: 'new', createdAt: now, updatedAt: now });
+      merged.push({
+        ...proposal,
+        pendingSuggestion: null,
+        mergeStatus: 'new',
+        createdAt: now,
+        updatedAt: now,
+      });
     }
     for (const item of existing) {
       if (used.has(item.id)) continue;
@@ -351,11 +494,25 @@ export class ProposalMergeService {
     return result.slice(0, 30);
   }
 
+  private sameCategory(
+    a: ProposalProduct['category'],
+    b: ProposalProduct['category'],
+  ): boolean {
+    return (
+      normalizeKey(a.name ?? '') === normalizeKey(b.name ?? '') &&
+      normalizeKey(a.slug ?? '') === normalizeKey(b.slug ?? '')
+    );
+  }
+
   private sameProduct(a: ProposalProduct, b: ProposalProduct): boolean {
     return (
       normalizeKey(this.effectiveProductName(a)) === normalizeKey(this.effectiveProductName(b)) &&
       normalizeKey(this.effectiveProductDescription(a)) ===
         normalizeKey(this.effectiveProductDescription(b)) &&
+      normalizeKey(a.editedBrand ?? a.brand ?? '') ===
+        normalizeKey(b.editedBrand ?? b.brand ?? '') &&
+      normalizeKey(a.editedDescription ?? a.description ?? '') ===
+        normalizeKey(b.editedDescription ?? b.description ?? '') &&
       normalizeKey(a.category.name ?? '') === normalizeKey(b.category.name ?? '') &&
       normalizeKey(a.category.slug ?? '') === normalizeKey(b.category.slug ?? '')
     );
@@ -403,9 +560,11 @@ export class ProposalMergeService {
   }
 
   private sameVariant(a: ProposalVariant, b: ProposalVariant): boolean {
-    if (normalizeKey(a.name) !== normalizeKey(b.name)) return false;
-    if (a.differentiators.length !== b.differentiators.length) return false;
-    return a.differentiators.every((diff, index) => {
+    if (normalizeKey(a.editedName ?? a.name) !== normalizeKey(b.name)) return false;
+    if (a.order !== undefined && b.order !== undefined && a.order !== b.order) return false;
+    const aDiffs = a.editedDifferentiators ?? a.differentiators;
+    if (aDiffs.length !== b.differentiators.length) return false;
+    return aDiffs.every((diff, index) => {
       const other = b.differentiators[index];
       return (
         normalizeKey(diff.attribute) === normalizeKey(other.attribute) &&
@@ -415,10 +574,37 @@ export class ProposalMergeService {
     });
   }
 
+  private samePresentation(a: ProposalPresentation, b: ProposalPresentation): boolean {
+    return (
+      normalizeKey(a.name) === normalizeKey(b.name) &&
+      a.unitsReference === b.unitsReference &&
+      a.minimum === b.minimum &&
+      a.step === b.step &&
+      (a.order ?? null) === (b.order ?? null) &&
+      Boolean(a.principal) === Boolean(b.principal)
+    );
+  }
+
+  private toPresentationSuggestion(
+    presentation: ProposalPresentation,
+  ): NonNullable<ProposalPresentation['pendingSuggestion']> {
+    return {
+      name: presentation.name,
+      unitsReference: presentation.unitsReference,
+      minimum: presentation.minimum,
+      step: presentation.step,
+      order: presentation.order,
+      principal: presentation.principal,
+      reason: presentation.reason,
+    };
+  }
+
   private toProductSuggestion(product: ProposalProduct): ProposalProductSuggestion {
     return {
       name: product.name,
       shortDescription: product.shortDescription,
+      brand: product.brand ?? null,
+      description: product.description ?? null,
       category: product.category,
       reason: product.reason,
     };
@@ -429,6 +615,7 @@ export class ProposalMergeService {
       name: variant.name,
       differentiators: variant.differentiators,
       reason: variant.reason,
+      order: variant.order,
     };
   }
 }

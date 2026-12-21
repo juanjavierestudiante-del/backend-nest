@@ -32,6 +32,7 @@ interface FilaTest {
   producto_estado: EstadoProducto | null;
   id_categoria: number | null;
   categoria_estado: EstadoGenerico | null;
+  precio_comercial: Prisma.Decimal | null;
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
@@ -71,6 +72,7 @@ function fila(overrides: Partial<FilaTest> = {}): FilaTest {
     producto_estado: EstadoProducto.Activo,
     id_categoria: 70,
     categoria_estado: EstadoGenerico.Activo,
+    precio_comercial: new Prisma.Decimal('10.0000'),
     precio_unitario: new Prisma.Decimal('10.0000'),
     precio_estado: EstadoGenerico.Activo,
     stock_actual: 10,
@@ -118,6 +120,7 @@ interface FilaContextoTest {
   id_presentacion: number | null;
   presentacion_id_producto: number | null;
   presentacion_nombre: string | null;
+  unidades_referencia: number | null;
   salto: number | null;
   minimo: number | null;
   presentacion_estado: EstadoGenerico | null;
@@ -126,6 +129,7 @@ interface FilaContextoTest {
   producto_estado: EstadoProducto | null;
   categoria_id: number | null;
   categoria_estado: EstadoGenerico | null;
+  precio_comercial: Prisma.Decimal | null;
   precio_unitario: Prisma.Decimal | null;
   precio_estado: EstadoGenerico | null;
   stock_actual: number | null;
@@ -148,6 +152,7 @@ function contexto(overrides: Partial<FilaContextoTest> = {}): FilaContextoTest {
     id_presentacion: 30,
     presentacion_id_producto: 40,
     presentacion_nombre: 'Unidad',
+    unidades_referencia: 1,
     salto: 1,
     minimo: 1,
     presentacion_estado: EstadoGenerico.Activo,
@@ -156,6 +161,7 @@ function contexto(overrides: Partial<FilaContextoTest> = {}): FilaContextoTest {
     producto_estado: EstadoProducto.Activo,
     categoria_id: 70,
     categoria_estado: EstadoGenerico.Activo,
+    precio_comercial: new Prisma.Decimal('10.0000'),
     precio_unitario: new Prisma.Decimal('10.0000'),
     precio_estado: EstadoGenerico.Activo,
     stock_actual: 100,
@@ -183,6 +189,31 @@ describe('CarritoService', () => {
         unidades: 0,
       });
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('calcula el total del PACK desde el precio comercial', async () => {
+      const { service, prisma } = setup();
+      prisma.$queryRaw.mockResolvedValueOnce([
+        fila({
+          cantidad: 12,
+          presentacion_nombre: 'docena',
+          unidades_referencia: 12,
+          salto: 12,
+          minimo: 12,
+          precio_comercial: new Prisma.Decimal('8.0000'),
+          precio_unitario: new Prisma.Decimal('0.6667'),
+        }),
+      ]);
+
+      const carrito = await service.obtener(1);
+
+      expect(carrito.total).toBe('8.00');
+      expect(carrito.items[0]).toMatchObject({
+        cantidad: 12,
+        precioComercial: '8',
+        precioUnitario: '0.6667',
+        totalLinea: '8.00',
+      });
     });
 
     it('devuelve las líneas válidas con precio, total y stock', async () => {

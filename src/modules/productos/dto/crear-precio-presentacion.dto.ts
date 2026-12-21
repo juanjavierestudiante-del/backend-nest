@@ -1,6 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsInt, IsString, Matches, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
 import { DECIMAL_POSITIVO_12_4 } from './crear-presentacion.dto.js';
 
 /**
@@ -13,14 +13,27 @@ export class CrearPrecioPresentacionDto {
   @Min(1)
   idPresentacion!: number;
 
-  @ApiProperty({
-    description: 'Precio por unidad física (string, hasta 4 decimales)',
+  @ApiPropertyOptional({
+    description: 'Precio comercial de la presentación (por paquete en PACK; por unidad en el resto)',
+    example: '8.0000',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Matches(DECIMAL_POSITIVO_12_4, {
+    message: 'precioComercial debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
+  })
+  precioComercial?: string;
+
+  @ApiPropertyOptional({
+    description: 'Compatibilidad: precio por unidad física (string, hasta 4 decimales)',
     example: '0.1800',
   })
+  @IsOptional()
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @Matches(DECIMAL_POSITIVO_12_4, {
     message: 'precioUnitario debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
   })
-  precioUnitario!: string;
+  precioUnitario?: string;
 }

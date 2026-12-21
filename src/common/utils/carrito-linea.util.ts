@@ -40,6 +40,7 @@ export interface LineaCarritoValidable {
   };
   precio: {
     precioUnitario: Prisma.Decimal;
+    precioComercial?: Prisma.Decimal;
     estado: EstadoGenerico;
   } | null;
 }

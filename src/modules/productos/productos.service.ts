@@ -6,6 +6,11 @@ import {
 } from '@nestjs/common';
 import { EstadoGenerico, EstadoProducto, Prisma, TipoAtributo } from '@prisma/client';
 import { mapCatalogoError } from '../../common/utils/catalogo-error.util.js';
+import {
+  esPresentacionPack,
+  precioUnitarioReferencia,
+  type PresentacionComercial,
+} from '../../common/utils/presentacion-comercial.util.js';
 import { generarSlug } from '../../common/utils/slug.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { ActualizarListaPrecioDto } from './dto/actualizar-lista-precio.dto.js';
@@ -167,7 +172,7 @@ const presentacionSelect = (idListaPrincipal: number) =>
     fechaActualizacion: true,
     precios: {
       where: { idListaPrecio: idListaPrincipal },
-      select: { idPrecio: true, precioUnitario: true, estado: true },
+      select: { idPrecio: true, precioComercial: true, precioUnitario: true, estado: true },
       take: 1,
     },
   }) satisfies Prisma.PresentacionSelect;
@@ -192,6 +197,9 @@ export function toPresentacionAdminDto(row: PresentacionRow): PresentacionAdminD
     fechaActualizacion: row.fechaActualizacion,
     idPrecioPrincipal: precio?.idPrecio ?? null,
     precioPrincipal: precio ? precio.precioUnitario.toString() : null,
+    precioComercialPrincipal: precio
+      ? (precio.precioComercial ?? precio.precioUnitario)?.toString() ?? null
+      : null,
     estadoPrecioPrincipal: precio?.estado ?? null,
   };
 }
@@ -228,6 +236,7 @@ const PRECIO_PRESENTACION_SELECT = {
   idPrecio: true,
   idListaPrecio: true,
   idPresentacion: true,
+  precioComercial: true,
   precioUnitario: true,
   estado: true,
   presentacion: { select: { nombre: true } },
@@ -245,6 +254,7 @@ export function toPrecioPresentacionAdminDto(
     idListaPrecio: row.idListaPrecio,
     idPresentacion: row.idPresentacion,
     presentacionNombre: row.presentacion.nombre,
+    precioComercial: (row.precioComercial ?? row.precioUnitario).toString(),
     precioUnitario: row.precioUnitario.toString(),
     estado: row.estado,
   };
@@ -287,6 +297,46 @@ export function toVarianteAdminDto(row: VarianteRow): VarianteAdminDto {
     estado: row.estado,
     imagenes: row.imagenes,
   };
+}
+
+export interface CrearProductoCompletoAtributo {
+  idAtributo: number;
+  valorTexto?: string | null;
+  valorNumero?: string | null;
+  valorBooleano?: boolean | null;
+  orden?: number;
+}
+
+export interface CrearProductoCompletoVariante {
+  idValor?: number | null;
+  idMarca?: number | null;
+  codigoBarras?: string | null;
+  peso?: string | null;
+}
+
+export interface CrearProductoCompletoPresentacion {
+  nombre: string;
+  unidadesReferencia: number;
+  salto: number;
+  minimo: number;
+  principal?: boolean;
+  orden?: number;
+  precioComercial?: string;
+  precioPrincipal?: string;
+}
+
+export interface CrearProductoCompletoDto {
+  idCategoria: number;
+  idAtributoPrincipal?: number | null;
+  nombre: string;
+  descripcionCorta?: string | null;
+  descripcion?: string | null;
+  destacado?: boolean;
+  metaTitulo?: string | null;
+  metaDescripcion?: string | null;
+  atributos: CrearProductoCompletoAtributo[];
+  variantes: CrearProductoCompletoVariante[];
+  presentaciones: CrearProductoCompletoPresentacion[];
 }
 
 @Injectable()
@@ -380,6 +430,237 @@ export class ProductosService {
       });
 
       return toProductoAdminDto(creado);
+    } catch (error) {
+      throw mapCatalogoError(error, 'Ya existe un producto con ese nombre o slug.');
+    }
+  }
+
+  /**
+   * Publica una ficha completa en una sola transacción: crea el producto en
+   * Borrador (el trigger asigna su lista principal), añade atributos, variantes
+   * y presentaciones con precio, y finalmente lo activa cuando ya cumple los
+   * requisitos de la regla 18. Reutiliza las mismas validaciones que los
+   * métodos individuales del servicio.
+   */
+  async crearProductoCompleto(dto: CrearProductoCompletoDto): Promise<ProductoAdminDto> {
+    const nombre = dto.nombre.trim();
+    const slug = generarSlug(nombre);
+    if (!slug) {
+      throw new BadRequestException('El nombre no permite generar un slug válido.');
+    }
+    if (dto.presentaciones.length === 0) {
+      throw new BadRequestException(
+        'Para publicar un producto activo se requiere al menos una presentación con precio.',
+      );
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const categoria = await tx.categoria.findUnique({
+          where: { idCategoria: dto.idCategoria },
+          include: { subcategorias: { select: { idCategoria: true } } },
+        });
+        if (!categoria) throw new NotFoundException('Categoría no encontrada.');
+        if (categoria.subcategorias.length > 0) {
+          throw new ConflictException(
+            'Los productos solo pueden colgar de categorías hoja (sin subcategorías).',
+          );
+        }
+        if (categoria.estado !== EstadoGenerico.Activo) {
+          throw new ConflictException('La categoría no está activa.');
+        }
+
+        if (dto.idAtributoPrincipal !== undefined && dto.idAtributoPrincipal !== null) {
+          const principal = await tx.atributo.findUnique({
+            where: { idAtributo: dto.idAtributoPrincipal },
+            select: { idAtributo: true, estado: true },
+          });
+          if (!principal || principal.estado !== EstadoGenerico.Activo) {
+            throw new BadRequestException(
+              'El atributo principal no existe o no está activo.',
+            );
+          }
+        }
+
+        const nuevo = await tx.producto.create({
+          data: {
+            idCategoria: dto.idCategoria,
+            idAtributoPrincipal: dto.idAtributoPrincipal ?? null,
+            nombre,
+            slug,
+            descripcionCorta: dto.descripcionCorta ?? null,
+            descripcion: dto.descripcion ?? null,
+            destacado: dto.destacado ?? false,
+            metaTitulo: dto.metaTitulo ?? null,
+            metaDescripcion: dto.metaDescripcion ?? null,
+            estado: EstadoProducto.Borrador,
+          },
+          select: { idProducto: true },
+        });
+        const producto = await tx.producto.findUniqueOrThrow({
+          where: { idProducto: nuevo.idProducto },
+          select: {
+            idProducto: true,
+            idAtributoPrincipal: true,
+            idListaPrincipal: true,
+          },
+        });
+        const idListaPrincipal = this.requerirListaPrincipal(producto.idListaPrincipal);
+
+        const vistosAtributos = new Set<number>();
+        for (let index = 0; index < dto.atributos.length; index += 1) {
+          const item = dto.atributos[index];
+          if (vistosAtributos.has(item.idAtributo)) {
+            throw new ConflictException('El producto ya tiene ese atributo secundario.');
+          }
+          vistosAtributos.add(item.idAtributo);
+          const atributo = await tx.atributo.findUnique({
+            where: { idAtributo: item.idAtributo },
+            select: { idAtributo: true, tipo: true, estado: true },
+          });
+          if (!atributo) throw new NotFoundException('Atributo no encontrado.');
+          if (atributo.estado !== EstadoGenerico.Activo) {
+            throw new ConflictException('El atributo no está activo.');
+          }
+          if (producto.idAtributoPrincipal === atributo.idAtributo) {
+            throw new ConflictException(
+              'El atributo principal del producto no puede repetirse como secundario.',
+            );
+          }
+          const valor = this.resolverValorCreacion(atributo.tipo, item);
+          await tx.productoAtributo.create({
+            data: {
+              idProducto: producto.idProducto,
+              idAtributo: item.idAtributo,
+              ...valor,
+              orden: item.orden ?? index,
+            },
+          });
+        }
+
+        if (producto.idAtributoPrincipal === null) {
+          if (dto.variantes.length > 0) {
+            throw new ConflictException(
+              'El producto sin atributo principal solo admite la variante única creada automáticamente.',
+            );
+          }
+        } else {
+          if (dto.variantes.length === 0) {
+            throw new BadRequestException(
+              'El producto necesita al menos una variante activa para publicarse.',
+            );
+          }
+          const valoresVistos = new Set<number>();
+          for (const item of dto.variantes) {
+            if (item.idValor === undefined || item.idValor === null) {
+              throw new BadRequestException(
+                'idValor es obligatorio para un producto con atributo principal.',
+              );
+            }
+            if (valoresVistos.has(item.idValor)) {
+              throw new ConflictException('El producto ya tiene una variante con ese valor.');
+            }
+            valoresVistos.add(item.idValor);
+            await this.assertValorPrincipalActivo(
+              tx,
+              producto.idAtributoPrincipal,
+              item.idValor,
+            );
+            const idListaPrecio = idListaPrincipal;
+            await this.assertListaActivaDelProducto(
+              tx,
+              producto.idProducto,
+              idListaPrecio,
+            );
+            if (item.idMarca !== undefined && item.idMarca !== null) {
+              await this.assertMarcaActiva(tx, item.idMarca);
+            }
+            const codigoBarras = this.normalizarCodigoBarras(item.codigoBarras) ?? null;
+            if (codigoBarras !== null) {
+              await this.assertCodigoBarrasDisponible(tx, codigoBarras);
+            }
+            const peso =
+              item.peso === undefined || item.peso === null
+                ? null
+                : this.parsearPeso(item.peso);
+            await tx.productoVariante.create({
+              data: {
+                idProducto: producto.idProducto,
+                idValor: item.idValor,
+                idListaPrecio,
+                idMarca: item.idMarca ?? null,
+                sku: '',
+                codigoBarras,
+                peso,
+                estado: EstadoGenerico.Activo,
+              },
+            });
+          }
+        }
+
+        const nombresPresentacion = new Set<string>();
+        let tienePrincipal = false;
+        for (let index = 0; index < dto.presentaciones.length; index += 1) {
+          const item = dto.presentaciones[index];
+          const nombrePresentacion = item.nombre.trim();
+          if (!nombrePresentacion) {
+            throw new BadRequestException(
+              'El nombre de la presentación no puede estar vacío.',
+            );
+          }
+          const key = nombrePresentacion.toLowerCase();
+          if (nombresPresentacion.has(key)) {
+            throw new ConflictException('Ya existe una presentación con ese nombre.');
+          }
+          nombresPresentacion.add(key);
+          this.validarReglasPresentacion(item);
+          const precio = this.resolverPrecio(
+            { precioComercial: item.precioComercial, precioLegacy: item.precioPrincipal },
+            item,
+          );
+          const principal = item.principal === true;
+          if (principal) {
+            if (tienePrincipal) {
+              throw new ConflictException(
+                'El producto ya tiene una presentación principal activa.',
+              );
+            }
+            tienePrincipal = true;
+          }
+          const creada = await tx.presentacion.create({
+            data: {
+              idProducto: producto.idProducto,
+              nombre: nombrePresentacion,
+              unidadesReferencia: item.unidadesReferencia,
+              salto: item.salto,
+              minimo: item.minimo,
+              principal,
+              orden: item.orden ?? index,
+              estado: EstadoGenerico.Activo,
+            },
+            select: { idPresentacion: true },
+          });
+          await tx.precioPresentacion.create({
+            data: {
+              idListaPrecio: idListaPrincipal,
+              idPresentacion: creada.idPresentacion,
+              precioComercial: precio.precioComercial,
+              precioUnitario: precio.precioUnitario,
+              estado: EstadoGenerico.Activo,
+            },
+          });
+        }
+
+        const activado = await tx.producto.update({
+          where: { idProducto: producto.idProducto },
+          data: {
+            estado: EstadoProducto.Activo,
+            fechaPublicacion: new Date(),
+          },
+          select: PRODUCTO_ADMIN_SELECT,
+        });
+        return toProductoAdminDto(activado);
+      });
     } catch (error) {
       throw mapCatalogoError(error, 'Ya existe un producto con ese nombre o slug.');
     }
@@ -723,7 +1004,10 @@ export class ProductosService {
       throw new BadRequestException('El nombre de la presentación no puede estar vacío.');
     }
     this.validarReglasPresentacion(dto);
-    const precioUnitario = this.parsearPrecioPrincipal(dto.precioPrincipal);
+    const precio = this.resolverPrecio(
+      { precioComercial: dto.precioComercial, precioLegacy: dto.precioPrincipal },
+      dto,
+    );
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -755,7 +1039,8 @@ export class ProductosService {
           data: {
             idListaPrecio: idListaPrincipal,
             idPresentacion: creada.idPresentacion,
-            precioUnitario,
+            precioComercial: precio.precioComercial,
+            precioUnitario: precio.precioUnitario,
             estado: EstadoGenerico.Activo,
           },
           select: { idPrecio: true },
@@ -780,10 +1065,7 @@ export class ProductosService {
     if (nombre !== undefined && !nombre) {
       throw new BadRequestException('El nombre de la presentación no puede estar vacío.');
     }
-    const precioUnitario =
-      dto.precioPrincipal !== undefined
-        ? this.parsearPrecioPrincipal(dto.precioPrincipal)
-        : undefined;
+    const hayPrecio = dto.precioComercial !== undefined || dto.precioPrincipal !== undefined;
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -806,6 +1088,21 @@ export class ProductosService {
         if (!actual) throw new NotFoundException('Presentación no encontrada.');
 
         this.validarReglasPresentacion(dto, actual);
+        const presentacionFinal: PresentacionComercial = {
+          unidadesReferencia: dto.unidadesReferencia ?? actual.unidadesReferencia,
+          salto: dto.salto ?? actual.salto,
+          minimo: dto.minimo ?? actual.minimo,
+        };
+        const precio = hayPrecio
+          ? this.resolverPrecio(
+              { precioComercial: dto.precioComercial, precioLegacy: dto.precioPrincipal },
+              presentacionFinal,
+            )
+          : undefined;
+        const cambiaGeometria =
+          dto.unidadesReferencia !== undefined ||
+          dto.salto !== undefined ||
+          dto.minimo !== undefined;
 
         const principalFinal = dto.principal ?? actual.principal;
         if (principalFinal && actual.estado === EstadoGenerico.Activo) {
@@ -827,14 +1124,33 @@ export class ProductosService {
           select: { idPresentacion: true },
         });
 
-        if (precioUnitario !== undefined) {
+        if (precio !== undefined) {
           await this.upsertPrecioPrincipal(
             tx,
             idListaPrincipal,
             idPresentacion,
-            precioUnitario,
+            precio,
             actual.estado === EstadoGenerico.Activo,
           );
+        } else if (cambiaGeometria) {
+          const existente = await tx.precioPresentacion.findUnique({
+            where: {
+              idListaPrecio_idPresentacion: { idListaPrecio: idListaPrincipal, idPresentacion },
+            },
+            select: { idPrecio: true, precioComercial: true },
+          });
+          if (existente) {
+            await tx.precioPresentacion.update({
+              where: { idPrecio: existente.idPrecio },
+              data: {
+                precioUnitario: precioUnitarioReferencia(
+                  existente.precioComercial,
+                  presentacionFinal,
+                ),
+              },
+              select: { idPrecio: true },
+            });
+          }
         }
 
         return this.obtenerPresentacion(tx, idProducto, idPresentacion, idListaPrincipal);
@@ -849,13 +1165,15 @@ export class ProductosService {
     idPresentacion: number,
     dto: CambiarEstadoPresentacionDto,
   ): Promise<PresentacionAdminDto> {
-    if (dto.estado !== EstadoGenerico.Activo && dto.precioPrincipal !== undefined) {
-      throw new BadRequestException('precioPrincipal solo aplica al activar la presentación.');
+    if (
+      dto.estado !== EstadoGenerico.Activo &&
+      (dto.precioPrincipal !== undefined || dto.precioComercial !== undefined)
+    ) {
+      throw new BadRequestException(
+        'precioComercial solo aplica al activar la presentación.',
+      );
     }
-    const precioUnitario =
-      dto.precioPrincipal !== undefined
-        ? this.parsearPrecioPrincipal(dto.precioPrincipal)
-        : undefined;
+    const hayPrecio = dto.precioComercial !== undefined || dto.precioPrincipal !== undefined;
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -866,9 +1184,22 @@ export class ProductosService {
 
         const actual = await tx.presentacion.findFirst({
           where: { idPresentacion, idProducto },
-          select: { idPresentacion: true, principal: true, estado: true },
+          select: {
+            idPresentacion: true,
+            unidadesReferencia: true,
+            salto: true,
+            minimo: true,
+            principal: true,
+            estado: true,
+          },
         });
         if (!actual) throw new NotFoundException('Presentación no encontrada.');
+        const precio = hayPrecio
+          ? this.resolverPrecio(
+              { precioComercial: dto.precioComercial, precioLegacy: dto.precioPrincipal },
+              actual,
+            )
+          : undefined;
 
         if (dto.estado === EstadoGenerico.Activo) {
           if (actual.principal) {
@@ -885,36 +1216,44 @@ export class ProductosService {
             });
           }
 
-          const precio = await tx.precioPresentacion.findUnique({
+          const precioActual = await tx.precioPresentacion.findUnique({
             where: {
               idListaPrecio_idPresentacion: { idListaPrecio: idListaPrincipal, idPresentacion },
             },
             select: { idPrecio: true, estado: true },
           });
 
-          if (precio) {
+          if (precioActual) {
             const data: Prisma.PrecioPresentacionUpdateInput = {
-              ...(precioUnitario !== undefined ? { precioUnitario } : {}),
-              ...(precio.estado !== EstadoGenerico.Activo ? { estado: EstadoGenerico.Activo } : {}),
+              ...(precio !== undefined
+                ? {
+                    precioComercial: precio.precioComercial,
+                    precioUnitario: precio.precioUnitario,
+                  }
+                : {}),
+              ...(precioActual.estado !== EstadoGenerico.Activo
+                ? { estado: EstadoGenerico.Activo }
+                : {}),
             };
             if (Object.keys(data).length > 0) {
               await tx.precioPresentacion.update({
-                where: { idPrecio: precio.idPrecio },
+                where: { idPrecio: precioActual.idPrecio },
                 data,
                 select: { idPrecio: true },
               });
             }
           } else {
-            if (precioUnitario === undefined) {
+            if (precio === undefined) {
               throw new ConflictException(
-                'La presentación no tiene precio en la lista principal: envía precioPrincipal para activarla.',
+                'La presentación no tiene precio en la lista principal: envía precioComercial para activarla.',
               );
             }
             await tx.precioPresentacion.create({
               data: {
                 idListaPrecio: idListaPrincipal,
                 idPresentacion,
-                precioUnitario,
+                precioComercial: precio.precioComercial,
+                precioUnitario: precio.precioUnitario,
                 estado: EstadoGenerico.Activo,
               },
               select: { idPrecio: true },
@@ -1122,7 +1461,13 @@ export class ProductosService {
     idListaPrecio: number,
     dto: CrearPrecioPresentacionDto,
   ): Promise<PrecioPresentacionAdminDto> {
-    const precioUnitario = this.parsearPrecioUnitario(dto.precioUnitario);
+    if (dto.precioComercial !== undefined) {
+      this.parsearPrecioComercial(dto.precioComercial);
+    } else if (dto.precioUnitario !== undefined) {
+      this.parsearPrecioUnitario(dto.precioUnitario);
+    } else {
+      throw new BadRequestException('precioComercial es obligatorio.');
+    }
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -1138,9 +1483,19 @@ export class ProductosService {
 
         const presentacion = await tx.presentacion.findFirst({
           where: { idPresentacion: dto.idPresentacion, idProducto },
-          select: { idPresentacion: true, estado: true },
+          select: {
+            idPresentacion: true,
+            estado: true,
+            unidadesReferencia: true,
+            salto: true,
+            minimo: true,
+          },
         });
         if (!presentacion) throw new NotFoundException('Presentación no encontrada.');
+        const precio = this.resolverPrecio(
+          { precioComercial: dto.precioComercial, precioLegacy: dto.precioUnitario },
+          presentacion,
+        );
 
         if (
           lista.estado !== EstadoGenerico.Activo ||
@@ -1168,7 +1523,8 @@ export class ProductosService {
           data: {
             idListaPrecio,
             idPresentacion: dto.idPresentacion,
-            precioUnitario,
+            precioComercial: precio.precioComercial,
+            precioUnitario: precio.precioUnitario,
             estado: EstadoGenerico.Activo,
           },
           select: PRECIO_PRESENTACION_SELECT,
@@ -1186,7 +1542,13 @@ export class ProductosService {
     idPrecio: number,
     dto: ActualizarPrecioPresentacionDto,
   ): Promise<PrecioPresentacionAdminDto> {
-    const precioUnitario = this.parsearPrecioUnitario(dto.precioUnitario);
+    if (dto.precioComercial !== undefined) {
+      this.parsearPrecioComercial(dto.precioComercial);
+    } else if (dto.precioUnitario !== undefined) {
+      this.parsearPrecioUnitario(dto.precioUnitario);
+    } else {
+      throw new BadRequestException('precioComercial es obligatorio.');
+    }
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -1202,13 +1564,25 @@ export class ProductosService {
 
         const actual = await tx.precioPresentacion.findFirst({
           where: { idPrecio, idListaPrecio },
-          select: { idPrecio: true },
+          select: {
+            idPrecio: true,
+            presentacion: {
+              select: { unidadesReferencia: true, salto: true, minimo: true },
+            },
+          },
         });
         if (!actual) throw new NotFoundException('Precio no encontrado.');
+        const precio = this.resolverPrecio(
+          { precioComercial: dto.precioComercial, precioLegacy: dto.precioUnitario },
+          actual.presentacion,
+        );
 
         const actualizado = await tx.precioPresentacion.update({
           where: { idPrecio },
-          data: { precioUnitario },
+          data: {
+            precioComercial: precio.precioComercial,
+            precioUnitario: precio.precioUnitario,
+          },
           select: PRECIO_PRESENTACION_SELECT,
         });
         return toPrecioPresentacionAdminDto(actualizado);
@@ -1485,7 +1859,7 @@ export class ProductosService {
     tx: Prisma.TransactionClient,
     idListaPrecio: number,
     idPresentacion: number,
-    precioUnitario: Prisma.Decimal,
+    precio: { precioComercial: Prisma.Decimal; precioUnitario: Prisma.Decimal },
     presentacionActiva: boolean,
   ): Promise<void> {
     const existente = await tx.precioPresentacion.findUnique({
@@ -1497,7 +1871,8 @@ export class ProductosService {
       await tx.precioPresentacion.update({
         where: { idPrecio: existente.idPrecio },
         data: {
-          precioUnitario,
+          precioComercial: precio.precioComercial,
+          precioUnitario: precio.precioUnitario,
           ...(presentacionActiva ? { estado: EstadoGenerico.Activo } : {}),
         },
         select: { idPrecio: true },
@@ -1509,7 +1884,8 @@ export class ProductosService {
       data: {
         idListaPrecio,
         idPresentacion,
-        precioUnitario,
+        precioComercial: precio.precioComercial,
+        precioUnitario: precio.precioUnitario,
         estado: presentacionActiva ? EstadoGenerico.Activo : EstadoGenerico.Inactivo,
       },
       select: { idPrecio: true },
@@ -1566,16 +1942,37 @@ export class ProductosService {
     }
   }
 
-  private parsearPrecioPrincipal(valor: string): Prisma.Decimal {
+  private resolverPrecio(
+    entrada: { precioComercial?: string; precioLegacy?: string },
+    presentacion: PresentacionComercial,
+  ): { precioComercial: Prisma.Decimal; precioUnitario: Prisma.Decimal } {
+    if (entrada.precioComercial !== undefined) {
+      const precioComercial = this.parsearPrecioComercial(entrada.precioComercial);
+      return {
+        precioComercial,
+        precioUnitario: precioUnitarioReferencia(precioComercial, presentacion),
+      };
+    }
+    if (entrada.precioLegacy !== undefined) {
+      const precioUnitario = this.parsearPrecioUnitario(entrada.precioLegacy);
+      const precioComercial = esPresentacionPack(presentacion)
+        ? precioUnitario.times(presentacion.unidadesReferencia)
+        : precioUnitario;
+      return { precioComercial, precioUnitario };
+    }
+    throw new BadRequestException('precioComercial es obligatorio.');
+  }
+
+  private parsearPrecioComercial(valor: string): Prisma.Decimal {
     const texto = valor.trim();
     if (!DECIMAL_POSITIVO_12_4.test(texto)) {
       throw new BadRequestException(
-        'precioPrincipal debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
+        'precioComercial debe ser un decimal positivo con hasta 8 enteros y 4 decimales.',
       );
     }
     const precio = new Prisma.Decimal(texto);
     if (precio.lte(0)) {
-      throw new BadRequestException('precioPrincipal debe ser mayor que cero.');
+      throw new BadRequestException('precioComercial debe ser mayor que cero.');
     }
     return precio;
   }

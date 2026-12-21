@@ -328,6 +328,226 @@ describe('ProposalMergeService', () => {
     expect(result.proposal.unknowns.some((item) => item.field.includes('paquete'))).toBe(true);
   });
 
+  it('regenera solo la sección solicitada sin tocar las demás', () => {
+    const existing = proposal();
+    existing.attributes[0].status = 'accepted';
+    existing.product.status = 'accepted';
+    existing.variantAxis.status = 'accepted';
+    existing.variants[0].status = 'accepted';
+    const incoming = clone(proposal());
+    incoming.product.name = 'Vasos térmicos';
+    incoming.product.shortDescription = 'Nueva descripción.';
+    incoming.attributes[0].value = 'Azul';
+    incoming.variantAxis.attributeName = 'Tamaño';
+    incoming.variants[0].id = 'var_azul_rempl';
+    incoming.variants[0].name = 'Azul';
+    incoming.presentations = [
+      {
+        id: 'pres_1',
+        name: 'Caja x 10',
+        unitsReference: 10,
+        minimum: 10,
+        step: 10,
+        reason: 'Nueva presentación.',
+        status: 'proposed',
+        mergeStatus: 'new',
+        complete: true,
+        missing: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const productOnly = merger.mergeSection(existing, incoming, 'product');
+    expect(productOnly.proposal.attributes).toEqual(existing.attributes);
+    expect(productOnly.proposal.variantAxis).toEqual(existing.variantAxis);
+    expect(productOnly.proposal.variants).toEqual(existing.variants);
+    expect(productOnly.proposal.presentations).toEqual(existing.presentations);
+    expect(productOnly.proposal.product.mergeStatus).toBe('conflict');
+    expect(productOnly.proposal.product.pendingSuggestion?.name).toBe('Vasos térmicos');
+    expect(productOnly.proposal.product.name).toBe('Vasos descartables');
+
+    const presentationsOnly = merger.mergeSection(existing, incoming, 'presentations');
+    expect(presentationsOnly.proposal.product).toEqual(existing.product);
+    expect(presentationsOnly.proposal.attributes).toEqual(existing.attributes);
+    expect(presentationsOnly.proposal.variants).toEqual(existing.variants);
+    expect(presentationsOnly.proposal.presentations[0].name).toBe('Caja x 10');
+
+    const colorsOnly = merger.mergeSection(existing, incoming, 'colors');
+    expect(colorsOnly.proposal.variantAxis).toEqual(existing.variantAxis);
+    expect(colorsOnly.proposal.product).toEqual(existing.product);
+    expect(colorsOnly.proposal.attributes).toEqual(existing.attributes);
+    expect(colorsOnly.proposal.presentations).toEqual(existing.presentations);
+    const preserved = colorsOnly.proposal.variants.find((item) => item.id === 'var_rojo');
+    expect(preserved?.status).toBe('accepted');
+    expect(preserved?.name).toBe('Rojo');
+    expect(preserved?.mergeStatus).toBe('unchanged');
+    const added = colorsOnly.proposal.variants.find((item) => item.name === 'Azul');
+    expect(added?.mergeStatus).toBe('new');
+  });
+
+  it('protege eje y presentaciones decididas y muestra sugerencias en conflicto', () => {
+    const existing = proposal();
+    existing.variantAxis.status = 'accepted';
+    existing.variantAxis.attributeName = 'Color';
+    existing.variantAxis.pendingSuggestion = null;
+    existing.presentations = [
+      {
+        id: 'pres_1',
+        name: 'Unidad',
+        unitsReference: 1,
+        minimum: 1,
+        step: 1,
+        reason: 'Confirmada.',
+        status: 'accepted',
+        mergeStatus: 'unchanged',
+        complete: true,
+        missing: [],
+        order: 1,
+        principal: true,
+        pendingSuggestion: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    const incoming = clone(proposal());
+    incoming.variantAxis.attributeName = 'Tamaño';
+    incoming.variantAxis.reason = 'Eje distinto.';
+    incoming.presentations = [
+      {
+        id: 'pres_in',
+        name: 'Unidad',
+        unitsReference: 10,
+        minimum: 10,
+        step: 10,
+        reason: 'Cambio sugerido.',
+        status: 'proposed',
+        mergeStatus: 'new',
+        complete: true,
+        missing: [],
+        order: 1,
+        principal: true,
+        pendingSuggestion: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const result = merger.merge(existing, incoming);
+    expect(result.proposal.variantAxis.attributeName).toBe('Color');
+    expect(result.proposal.variantAxis.status).toBe('accepted');
+    expect(result.proposal.variantAxis.mergeStatus).toBe('conflict');
+    expect(result.proposal.variantAxis.pendingSuggestion).toMatchObject({
+      attributeName: 'Tamaño',
+      noVariantsConfirmed: false,
+    });
+    expect(result.proposal.presentations).toHaveLength(1);
+    expect(result.proposal.presentations[0].name).toBe('Unidad');
+    expect(result.proposal.presentations[0].unitsReference).toBe(1);
+    expect(result.proposal.presentations[0].mergeStatus).toBe('conflict');
+    expect(result.proposal.presentations[0].pendingSuggestion?.unitsReference).toBe(10);
+  });
+
+  it('detecta cambio de orden comercial en variantes decididas sin sobrescribirlas', () => {
+    const existing = proposal();
+    existing.variants[0].status = 'accepted';
+    existing.variants[0].order = 1;
+    const incoming = clone(proposal());
+    incoming.variants[0].order = 2;
+    incoming.variants[0].reason = 'Reordenado.';
+    const result = merger.mergeSection(existing, incoming, 'variants');
+    expect(result.proposal.variants[0].order).toBe(1);
+    expect(result.proposal.variants[0].status).toBe('accepted');
+    expect(result.proposal.variants[0].mergeStatus).toBe('conflict');
+    expect(result.proposal.variants[0].pendingSuggestion?.order).toBe(2);
+  });
+
+  it('actualiza orden en variante no decidida', () => {
+    const existing = proposal();
+    existing.variants[0].order = 1;
+    const incoming = clone(proposal());
+    incoming.variants[0].order = 3;
+    const result = merger.mergeSection(existing, incoming, 'variants');
+    expect(result.proposal.variants[0].order).toBe(3);
+    expect(result.proposal.variants[0].mergeStatus).toBe('updated');
+  });
+
+  it.each(['accepted', 'edited', 'rejected'] as const)(
+    'protege categoría %s con producto no decidido en regeneración completa y parcial',
+    (categoryStatus) => {
+      const existing = proposal();
+      existing.product.status = 'proposed';
+      existing.product.category.status = categoryStatus;
+      existing.product.category.name = 'Vasos Descartables';
+      existing.product.category.slug = 'vasos-descartables';
+      existing.product.category.reason = 'Decisión humana de categoría.';
+      const incoming = clone(proposal());
+      incoming.product.name = 'Producto IA';
+      incoming.product.category.name = 'Globos de Fiesta';
+      incoming.product.category.slug = 'globos-de-fiesta';
+      incoming.product.category.idCategoria = 99;
+      incoming.product.category.reason = 'Otra categoría IA.';
+
+      const full = merger.merge(existing, incoming);
+      const partial = merger.mergeSection(existing, incoming, 'product');
+
+      for (const result of [full.proposal, partial.proposal]) {
+        expect(result.product.name).toBe('Producto IA');
+        expect(result.product.category.name).toBe('Vasos Descartables');
+        expect(result.product.category.slug).toBe('vasos-descartables');
+        expect(result.product.category.idCategoria).toBe(20);
+        expect(result.product.category.status).toBe(categoryStatus);
+        expect(result.product.category.reason).toBe('Decisión humana de categoría.');
+        expect(result.product.category.mergeStatus).toBe('conflict');
+        expect(result.product.category.pendingSuggestion?.name).toBe('Globos de Fiesta');
+        expect(result.product.category.pendingSuggestion?.slug).toBe('globos-de-fiesta');
+      }
+      expect(
+        [...full.warnings, ...partial.warnings].some((warning) =>
+          warning.includes('categoría'),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it.each(['accepted', 'edited', 'rejected'] as const)(
+    'no sobrescribe categoría %s aunque la IA proponga la misma categoría',
+    (categoryStatus) => {
+      const existing = proposal();
+      existing.product.status = 'proposed';
+      existing.product.category.status = categoryStatus;
+      const incoming = clone(proposal());
+      incoming.product.category.name = existing.product.category.name;
+      incoming.product.category.slug = existing.product.category.slug;
+
+      for (const result of [
+        merger.merge(existing, incoming).proposal,
+        merger.mergeSection(existing, incoming, 'product').proposal,
+      ]) {
+        expect(result.product.category.status).toBe(categoryStatus);
+        expect(result.product.category.name).toBe(existing.product.category.name);
+        expect(result.product.category.mergeStatus).toBe('unchanged');
+        expect(result.product.category.pendingSuggestion).toBeNull();
+      }
+    },
+  );
+
+  it('actualiza metadatos de generación solo cuando se regenera una sección', () => {
+    const existing = proposal();
+    existing.sourceMessageId = 'msg_old';
+    const incoming = clone(proposal());
+    incoming.generatedAt = '2030-05-05T12:00:00.000Z';
+    incoming.sourceMessageId = 'msg_new';
+    incoming.attributes[0].value = 'Azul';
+
+    const result = merger.mergeSection(existing, incoming, 'attributes');
+    expect(result.proposal.generatedAt).toBe('2030-05-05T12:00:00.000Z');
+    expect(result.proposal.sourceMessageId).toBe('msg_new');
+    expect(result.proposal.product).toEqual(existing.product);
+    expect(result.proposal.variants).toEqual(existing.variants);
+    expect(result.proposal.presentations).toEqual(existing.presentations);
+  });
+
   it('es idempotente al repetir la misma propuesta', () => {
     const existing = proposal();
     existing.unknowns = [
