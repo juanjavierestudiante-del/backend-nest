@@ -2,12 +2,14 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   UploadedFile,
   UploadedFiles,
   UseInterceptors,
@@ -32,13 +34,29 @@ import {
   SubirImagenBodyDto,
 } from './dto/imagenes.dto.js';
 import { ImagenesService } from './imagenes.service.js';
+import { GaleriaImagenesService } from './galeria-imagenes.service.js';
+import {
+  GaleriaImagenesRespuestaDto,
+  ListarGaleriaImagenesDto,
+} from './dto/galeria-imagenes.dto.js';
 
 @ApiTags('imagenes-admin')
 @ApiBearerAuth()
 @Roles(RolUsuario.ADMIN)
 @Controller('admin/imagenes')
 export class ImagenesAdminController {
-  constructor(private readonly imagenesService: ImagenesService) {}
+  constructor(
+    private readonly imagenesService: ImagenesService,
+    private readonly galeriaImagenesService: GaleriaImagenesService,
+  ) {}
+
+  @Get('galeria')
+  @ApiOkResponse({ type: GaleriaImagenesRespuestaDto })
+  listarGaleria(
+    @Query() filtros: ListarGaleriaImagenesDto,
+  ): Promise<GaleriaImagenesRespuestaDto> {
+    return this.galeriaImagenesService.listarGaleria(filtros);
+  }
 
   // ─── PRODUCTO ──────────────────────────────────────────────
 

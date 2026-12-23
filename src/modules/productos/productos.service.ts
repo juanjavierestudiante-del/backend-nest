@@ -90,6 +90,7 @@ export const PRODUCTO_ADMIN_SELECT = {
     },
   },
   imagenes: {
+    where: { estado: EstadoGenerico.Activo },
     select: IMAGEN_PRODUCTO_ADMIN_SELECT,
     orderBy: [{ principal: 'desc' }, { ordenImagen: 'asc' }, { idImagen: 'asc' }],
   },
@@ -274,6 +275,7 @@ const VARIANTE_SELECT = {
   listaPrecio: { select: { nombre: true } },
   marca: { select: { nombre: true } },
   imagenes: {
+    where: { estado: EstadoGenerico.Activo },
     select: IMAGEN_VARIANTE_ADMIN_SELECT,
     orderBy: [{ principal: 'desc' }, { ordenImagen: 'asc' }, { idImagen: 'asc' }],
   },

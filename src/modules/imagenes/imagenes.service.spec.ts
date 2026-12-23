@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import { EstadoGenerico } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import type { CloudinaryService } from './cloudinary.service.js';
 import { ImagenesService } from './imagenes.service.js';
@@ -50,17 +51,21 @@ describe('ImagenesService', () => {
         idProducto: 9,
         publicId: 'productos/uno',
         principal: true,
+        estado: EstadoGenerico.Activo,
       });
       prisma.tx.imagenProducto.findFirst.mockResolvedValue({ idImagen: 2 });
 
       await service.eliminarImagenProducto(1);
 
       expect(cloudinary.borrarImagen).toHaveBeenCalledWith('productos/uno');
-      expect(prisma.tx.imagenProducto.delete).toHaveBeenCalledWith({
+      expect(prisma.tx.imagenProducto.update).toHaveBeenCalledWith({
         where: { idImagen: 1 },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
       });
       expect(prisma.tx.imagenProducto.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { idProducto: 9 } }),
+        expect.objectContaining({
+          where: { idProducto: 9, estado: EstadoGenerico.Activo },
+        }),
       );
       expect(prisma.tx.imagenProducto.update).toHaveBeenCalledWith({
         where: { idImagen: 2 },
@@ -76,23 +81,33 @@ describe('ImagenesService', () => {
         idProducto: 9,
         publicId: 'productos/uno',
         principal: false,
+        estado: EstadoGenerico.Activo,
       });
 
       await service.eliminarImagenProducto(1);
 
-      expect(prisma.tx.imagenProducto.delete).toHaveBeenCalledWith({
+      expect(prisma.tx.imagenProducto.update).toHaveBeenCalledWith({
         where: { idImagen: 1 },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
       });
       expect(prisma.tx.imagenProducto.findFirst).not.toHaveBeenCalled();
-      expect(prisma.tx.imagenProducto.update).not.toHaveBeenCalled();
     });
 
-    it('lanza NotFoundException si la imagen no existe', async () => {
+    it('lanza NotFoundException si la imagen no existe o ya está inactiva', async () => {
       const prisma = makePrisma();
       const { service, cloudinary } = makeService(prisma);
       prisma.imagenProducto.findUnique.mockResolvedValue(null);
 
       await expect(service.eliminarImagenProducto(99)).rejects.toThrow(NotFoundException);
+
+      prisma.imagenProducto.findUnique.mockResolvedValue({
+        idImagen: 1,
+        idProducto: 9,
+        publicId: 'productos/uno',
+        principal: false,
+        estado: EstadoGenerico.Inactivo,
+      });
+      await expect(service.eliminarImagenProducto(1)).rejects.toThrow(NotFoundException);
       expect(cloudinary.borrarImagen).not.toHaveBeenCalled();
     });
   });
@@ -106,17 +121,21 @@ describe('ImagenesService', () => {
         idVariante: 3,
         publicId: 'variantes/cinco',
         principal: true,
+        estado: EstadoGenerico.Activo,
       });
       prisma.tx.imagenVariante.findFirst.mockResolvedValue({ idImagen: 6 });
 
       await service.eliminarImagenVariante(5);
 
       expect(cloudinary.borrarImagen).toHaveBeenCalledWith('variantes/cinco');
-      expect(prisma.tx.imagenVariante.delete).toHaveBeenCalledWith({
+      expect(prisma.tx.imagenVariante.update).toHaveBeenCalledWith({
         where: { idImagen: 5 },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
       });
       expect(prisma.tx.imagenVariante.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { idVariante: 3 } }),
+        expect.objectContaining({
+          where: { idVariante: 3, estado: EstadoGenerico.Activo },
+        }),
       );
       expect(prisma.tx.imagenVariante.update).toHaveBeenCalledWith({
         where: { idImagen: 6 },
@@ -132,12 +151,16 @@ describe('ImagenesService', () => {
         idVariante: 3,
         publicId: 'variantes/cinco',
         principal: false,
+        estado: EstadoGenerico.Activo,
       });
 
       await service.eliminarImagenVariante(5);
 
+      expect(prisma.tx.imagenVariante.update).toHaveBeenCalledWith({
+        where: { idImagen: 5 },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
+      });
       expect(prisma.tx.imagenVariante.findFirst).not.toHaveBeenCalled();
-      expect(prisma.tx.imagenVariante.update).not.toHaveBeenCalled();
     });
   });
 });

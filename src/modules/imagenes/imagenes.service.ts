@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { EstadoGenerico } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CloudinaryService } from './cloudinary.service.js';
 import {
@@ -65,7 +66,7 @@ export class ImagenesService {
 
     const producto = await this.prisma.producto.findUnique({
       where: { idProducto },
-      include: { imagenes: true },
+      include: { imagenes: { where: { estado: EstadoGenerico.Activo } } },
     });
     if (!producto) {
       throw new NotFoundException('Producto no encontrado');
@@ -120,17 +121,20 @@ export class ImagenesService {
     const imagen = await this.prisma.imagenProducto.findUnique({
       where: { idImagen },
     });
-    if (!imagen) {
+    if (!imagen || imagen.estado !== EstadoGenerico.Activo) {
       throw new NotFoundException('Imagen no encontrada');
     }
 
     await this.cloudinary.borrarImagen(imagen.publicId);
     await this.prisma.$transaction(async (tx) => {
-      await tx.imagenProducto.delete({ where: { idImagen } });
+      await tx.imagenProducto.update({
+        where: { idImagen },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
+      });
       if (!imagen.principal) return;
 
       const siguiente = await tx.imagenProducto.findFirst({
-        where: { idProducto: imagen.idProducto },
+        where: { idProducto: imagen.idProducto, estado: EstadoGenerico.Activo },
         orderBy: [{ ordenImagen: 'asc' }, { idImagen: 'asc' }],
         select: { idImagen: true },
       });
@@ -147,13 +151,13 @@ export class ImagenesService {
     const imagen = await this.prisma.imagenProducto.findUnique({
       where: { idImagen },
     });
-    if (!imagen) {
+    if (!imagen || imagen.estado !== EstadoGenerico.Activo) {
       throw new NotFoundException('Imagen no encontrada');
     }
 
     return this.prisma.$transaction(async (tx) => {
       await tx.imagenProducto.updateMany({
-        where: { idProducto: imagen.idProducto },
+        where: { idProducto: imagen.idProducto, estado: EstadoGenerico.Activo },
         data: { principal: false },
       });
 
@@ -209,7 +213,7 @@ export class ImagenesService {
 
     const variante = await this.prisma.productoVariante.findUnique({
       where: { idVariante },
-      include: { imagenes: true },
+      include: { imagenes: { where: { estado: EstadoGenerico.Activo } } },
     });
     if (!variante) {
       throw new NotFoundException('Variante no encontrada');
@@ -264,17 +268,20 @@ export class ImagenesService {
     const imagen = await this.prisma.imagenVariante.findUnique({
       where: { idImagen },
     });
-    if (!imagen) {
+    if (!imagen || imagen.estado !== EstadoGenerico.Activo) {
       throw new NotFoundException('Imagen no encontrada');
     }
 
     await this.cloudinary.borrarImagen(imagen.publicId);
     await this.prisma.$transaction(async (tx) => {
-      await tx.imagenVariante.delete({ where: { idImagen } });
+      await tx.imagenVariante.update({
+        where: { idImagen },
+        data: { estado: EstadoGenerico.Inactivo, principal: false },
+      });
       if (!imagen.principal) return;
 
       const siguiente = await tx.imagenVariante.findFirst({
-        where: { idVariante: imagen.idVariante },
+        where: { idVariante: imagen.idVariante, estado: EstadoGenerico.Activo },
         orderBy: [{ ordenImagen: 'asc' }, { idImagen: 'asc' }],
         select: { idImagen: true },
       });
@@ -291,13 +298,13 @@ export class ImagenesService {
     const imagen = await this.prisma.imagenVariante.findUnique({
       where: { idImagen },
     });
-    if (!imagen) {
+    if (!imagen || imagen.estado !== EstadoGenerico.Activo) {
       throw new NotFoundException('Imagen no encontrada');
     }
 
     return this.prisma.$transaction(async (tx) => {
       await tx.imagenVariante.updateMany({
-        where: { idVariante: imagen.idVariante },
+        where: { idVariante: imagen.idVariante, estado: EstadoGenerico.Activo },
         data: { principal: false },
       });
 
