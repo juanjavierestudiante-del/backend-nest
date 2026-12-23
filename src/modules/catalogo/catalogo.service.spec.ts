@@ -107,8 +107,8 @@ describe('CatalogoService.listar', () => {
           minimo: 12,
           principal: true,
           orden: 1,
-          precio_comercial: new Prisma.Decimal('8.1600'),
-          precio_unitario: new Prisma.Decimal('0.6800'),
+          precio_comercial: new Prisma.Decimal('8.0000'),
+          precio_unitario: new Prisma.Decimal('0.6667'),
         },
       ]);
     const service = makeService(prisma);
@@ -116,8 +116,8 @@ describe('CatalogoService.listar', () => {
     const resultado = await service.listar(filtros());
 
     expect(resultado.data[0]).toMatchObject({
-      precioUnitarioDesde: '0.68',
-      precioComercialDesde: '8.16',
+      precioUnitarioDesde: '0.6667',
+      precioComercialDesde: '8',
     });
   });
 
@@ -135,8 +135,8 @@ describe('CatalogoService.listar', () => {
           minimo: 12,
           principal: true,
           orden: 1,
-          precio_comercial: new Prisma.Decimal('0.6800'),
-          precio_unitario: new Prisma.Decimal('0.6800'),
+          precio_comercial: new Prisma.Decimal('1.0000'),
+          precio_unitario: new Prisma.Decimal('1.0000'),
         },
       ]);
     const service = makeService(prisma);
@@ -144,8 +144,8 @@ describe('CatalogoService.listar', () => {
     const resultado = await service.listar(filtros());
 
     expect(resultado.data[0]).toMatchObject({
-      precioUnitarioDesde: '0.68',
-      precioComercialDesde: '8.16',
+      precioUnitarioDesde: '1',
+      precioComercialDesde: '12',
     });
   });
 

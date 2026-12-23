@@ -39,9 +39,9 @@ describe('presentacion comercial', () => {
     const pack100Dos = { unidadesReferencia: 100, salto: 100, minimo: 200 };
     const tier = { unidadesReferencia: 1, salto: 12, minimo: 12 };
 
-    expect(precioMinimoCompraPresentacion('8.16', pack12).toFixed(2)).toBe('8.16');
+    expect(precioMinimoCompraPresentacion('8', pack12).toFixed(2)).toBe('8.00');
     expect(precioMinimoCompraPresentacion('37', pack100Dos).toFixed(2)).toBe('74.00');
-    expect(precioMinimoCompraPresentacion('0.68', tier).toFixed(2)).toBe('8.16');
+    expect(precioMinimoCompraPresentacion('1', tier).toFixed(2)).toBe('12.00');
   });
 
   it('calcula totales PACK desde el precio comercial con un solo redondeo', () => {

@@ -308,8 +308,8 @@ export class CatalogoService {
         if (precioDesde === null || precio.lt(precioDesde)) {
           precioDesde = precio;
         }
-        if (precioComercial !== null) {
-          const minimoCompra = precioMinimoCompraPresentacion(precioComercial, {
+        if (filaLista.precio_comercial !== null && filaLista.precio_comercial !== undefined) {
+          const minimoCompra = precioMinimoCompraPresentacion(filaLista.precio_comercial, {
             unidadesReferencia: filaLista.unidades_referencia,
             salto: filaLista.salto,
             minimo: filaLista.minimo,
