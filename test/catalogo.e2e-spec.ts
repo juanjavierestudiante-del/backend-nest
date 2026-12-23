@@ -1,7 +1,7 @@
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
-import { EstadoGenerico, EstadoProducto } from '@prisma/client';
+import { EstadoGenerico, EstadoProducto, Prisma } from '@prisma/client';
 import request from 'supertest';
 import { configureApp } from '../src/app.setup.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -172,6 +172,12 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       }
 
       const presentaciones: number[] = [];
+      const presentacionesCreadas: {
+        idPresentacion: number;
+        unidadesReferencia: number;
+        salto: number;
+        minimo: number;
+      }[] = [];
       for (const [indice, presentacion] of (opciones.presentaciones ?? []).entries()) {
         const creada = await tx.presentacion.create({
           data: {
@@ -185,14 +191,28 @@ describeDb('Catálogo público HTTP (e2e)', () => {
           },
           select: { idPresentacion: true },
         });
+        const esPack =
+          presentacion.unidadesReferencia > 1 &&
+          presentacion.salto % presentacion.unidadesReferencia === 0 &&
+          presentacion.minimo % presentacion.unidadesReferencia === 0;
+        const precioComercial = new Prisma.Decimal(presentacion.precio);
         await tx.precioPresentacion.create({
           data: {
             idListaPrecio: idListaPrincipal,
             idPresentacion: creada.idPresentacion,
+            precioComercial: esPack
+              ? precioComercial.times(presentacion.unidadesReferencia)
+              : precioComercial,
             precioUnitario: presentacion.precio,
           },
         });
         presentaciones.push(creada.idPresentacion);
+        presentacionesCreadas.push({
+          idPresentacion: creada.idPresentacion,
+          unidadesReferencia: presentacion.unidadesReferencia,
+          salto: presentacion.salto,
+          minimo: presentacion.minimo,
+        });
       }
 
       const variantes: number[] = [];
@@ -243,10 +263,19 @@ describeDb('Catálogo público HTTP (e2e)', () => {
           select: { idListaPrecio: true },
         });
         for (const precio of lista.precios) {
+          const presentacion = presentacionesCreadas[precio.indicePresentacion];
+          const esPack =
+            presentacion.unidadesReferencia > 1 &&
+            presentacion.salto % presentacion.unidadesReferencia === 0 &&
+            presentacion.minimo % presentacion.unidadesReferencia === 0;
+          const precioComercial = new Prisma.Decimal(precio.precio);
           await tx.precioPresentacion.create({
             data: {
               idListaPrecio: creada.idListaPrecio,
               idPresentacion: presentaciones[precio.indicePresentacion],
+              precioComercial: esPack
+                ? precioComercial.times(presentacion.unidadesReferencia)
+                : precioComercial,
               precioUnitario: precio.precio,
             },
           });
@@ -555,6 +584,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       rating: null,
       categoria: { idCategoria: catHojaAId, slug: catHojaASlug },
       precioUnitarioDesde: '1.5',
+      precioComercialDesde: '1.5',
     });
     expect(itemA.presentaciones.map((p: { idPresentacion: number }) => p.idPresentacion)).toEqual(
       productoA.presentaciones,
@@ -631,6 +661,7 @@ describeDb('Catálogo público HTTP (e2e)', () => {
       slug: productoA.slug,
       descripcion: `Descripción larga de ${productoA.nombre}`,
       precioUnitarioDesde: '1.5',
+      precioComercialDesde: '1.5',
     });
     expect(detalle.presentaciones.map((p: { idPresentacion: number }) => p.idPresentacion)).toEqual(
       productoA.presentaciones,

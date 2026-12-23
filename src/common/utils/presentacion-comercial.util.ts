@@ -35,3 +35,15 @@ export function precioUnitarioReferencia(
     .div(presentacion.unidadesReferencia)
     .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
 }
+
+/** Minimum amount payable to buy a presentation (packs or physical units). */
+export function precioMinimoCompraPresentacion(
+  precioComercial: Prisma.Decimal | string | number,
+  presentacion: PresentacionComercial,
+): Prisma.Decimal {
+  const precio = new Prisma.Decimal(precioComercial);
+  const cantidadMinima = esPresentacionPack(presentacion)
+    ? new Prisma.Decimal(presentacion.minimo).div(presentacion.unidadesReferencia)
+    : new Prisma.Decimal(presentacion.minimo);
+  return precio.times(cantidadMinima);
+}

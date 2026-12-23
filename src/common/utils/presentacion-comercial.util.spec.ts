@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
   esPresentacionPack,
+  precioMinimoCompraPresentacion,
   precioUnitarioReferencia,
 } from './presentacion-comercial.util.js';
 import { calcularTotalLinea } from '../../modules/pedidos/dinero.util.js';
@@ -31,6 +32,16 @@ describe('presentacion comercial', () => {
     expect(precioUnitarioReferencia('25', pack50).toFixed(4)).toBe('0.5000');
     expect(precioUnitarioReferencia('37', pack100).toFixed(4)).toBe('0.3700');
     expect(precioUnitarioReferencia('10', pack3).toFixed(4)).toBe('3.3333');
+  });
+
+  it('calcula el mínimo de compra de la presentación', () => {
+    const pack12 = { unidadesReferencia: 12, salto: 12, minimo: 12 };
+    const pack100Dos = { unidadesReferencia: 100, salto: 100, minimo: 200 };
+    const tier = { unidadesReferencia: 1, salto: 12, minimo: 12 };
+
+    expect(precioMinimoCompraPresentacion('8.16', pack12).toFixed(2)).toBe('8.16');
+    expect(precioMinimoCompraPresentacion('37', pack100Dos).toFixed(2)).toBe('74.00');
+    expect(precioMinimoCompraPresentacion('0.68', tier).toFixed(2)).toBe('8.16');
   });
 
   it('calcula totales PACK desde el precio comercial con un solo redondeo', () => {

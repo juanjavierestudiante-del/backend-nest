@@ -43,6 +43,7 @@ const filasPresentaciones = [
     minimo: 12,
     principal: true,
     orden: 1,
+    precio_comercial: new Prisma.Decimal('120.0000'),
     precio_unitario: new Prisma.Decimal('10.0000'),
   },
   {
@@ -54,6 +55,7 @@ const filasPresentaciones = [
     minimo: 1,
     principal: false,
     orden: 2,
+    precio_comercial: new Prisma.Decimal('1.5000'),
     precio_unitario: new Prisma.Decimal('1.5000'),
   },
 ];
@@ -82,12 +84,69 @@ describe('CatalogoService.listar', () => {
       rating: '4.5',
       categoria: { idCategoria: 3, nombre: 'Globos', slug: 'globos' },
       precioUnitarioDesde: '1.5',
+      precioComercialDesde: '1.5',
     });
     expect(producto.presentaciones.map((p) => p.idPresentacion)).toEqual([21, 22]);
     expect(producto.imagenes).toEqual(filaListado.imagenes);
     expect(Object.keys(producto)).not.toEqual(
       expect.arrayContaining(['estado', 'idUsuarioDesactivo', 'motivoDesactivacion']),
     );
+  });
+
+  it('uses the pack commercial price instead of the derived unit price for precioComercialDesde', async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([filaListado])
+      .mockResolvedValueOnce([
+        {
+          id_producto: 10,
+          id_presentacion: 23,
+          nombre: 'Paquete x 12',
+          unidades_referencia: 12,
+          salto: 12,
+          minimo: 12,
+          principal: true,
+          orden: 1,
+          precio_comercial: new Prisma.Decimal('8.1600'),
+          precio_unitario: new Prisma.Decimal('0.6800'),
+        },
+      ]);
+    const service = makeService(prisma);
+
+    const resultado = await service.listar(filtros());
+
+    expect(resultado.data[0]).toMatchObject({
+      precioUnitarioDesde: '0.68',
+      precioComercialDesde: '8.16',
+    });
+  });
+
+  it('uses the minimum purchase total for a TIER presentation', async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([filaListado])
+      .mockResolvedValueOnce([
+        {
+          id_producto: 10,
+          id_presentacion: 24,
+          nombre: 'Docena',
+          unidades_referencia: 1,
+          salto: 12,
+          minimo: 12,
+          principal: true,
+          orden: 1,
+          precio_comercial: new Prisma.Decimal('0.6800'),
+          precio_unitario: new Prisma.Decimal('0.6800'),
+        },
+      ]);
+    const service = makeService(prisma);
+
+    const resultado = await service.listar(filtros());
+
+    expect(resultado.data[0]).toMatchObject({
+      precioUnitarioDesde: '0.68',
+      precioComercialDesde: '8.16',
+    });
   });
 
   it('runs the fallback count when the requested page is empty', async () => {
@@ -120,6 +179,7 @@ describe('CatalogoService.listar', () => {
 
     expect(resultado.data[0].imagenes).toEqual(filaListado.imagenes);
     expect(resultado.data[0].precioUnitarioDesde).toBeNull();
+    expect(resultado.data[0].precioComercialDesde).toBeNull();
     expect(resultado.data[0].presentaciones).toEqual([]);
   });
 });
@@ -188,6 +248,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
       minimo: 12,
       principal: true,
       presentacion_orden: 1,
+      precio_comercial: new Prisma.Decimal('120.0000'),
       precio_unitario: new Prisma.Decimal('10.0000'),
     },
     {
@@ -201,6 +262,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
       minimo: 1,
       principal: false,
       presentacion_orden: 2,
+      precio_comercial: new Prisma.Decimal('1.5000'),
       precio_unitario: new Prisma.Decimal('1.5000'),
     },
     {
@@ -214,6 +276,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
       minimo: 12,
       principal: true,
       presentacion_orden: 1,
+      precio_comercial: new Prisma.Decimal('96.0000'),
       precio_unitario: new Prisma.Decimal('8.0000'),
     },
     {
@@ -227,6 +290,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
       minimo: 1,
       principal: false,
       presentacion_orden: 2,
+      precio_comercial: null,
       precio_unitario: null,
     },
   ];
@@ -253,6 +317,7 @@ describe('CatalogoService.obtenerPorSlug', () => {
       idProducto: 10,
       descripcion: 'Descripción larga',
       precioUnitarioDesde: '1.5',
+      precioComercialDesde: '1.5',
       imagenes: filaListado.imagenes,
     });
     expect(producto.presentaciones.map((p) => p.idPresentacion)).toEqual([21, 22]);

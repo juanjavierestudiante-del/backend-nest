@@ -65,7 +65,8 @@ Ejemplos:
   - `PrecioListaPublicoDto` agrega `precioComercial`.
   - `precioReferencia` se llena desde `precio_comercial`.
   - `precioUnitario` sigue siendo la referencia unitaria.
-  - `precioUnitarioDesde` del listado sigue siendo el menor precio unitario.
+  - `precioComercialDesde` del listado es el menor importe mínimo de compra activo de la lista principal: precio del paquete en `PACK` y `precioComercial × minimo` en `UNIT`/`TIER`. La tarjeta de tienda usa este campo.
+  - `precioUnitarioDesde` se conserva por compatibilidad como el menor precio unitario de referencia.
 - Carrito: `CarritoItemDto` agrega `precioComercial`; `presentacion` ya incluye `unidadesReferencia`.
 - Pedidos: DTO agrega `precioComercial` y `unidadesReferencia` opcionales/nullable.
 - Al cambiar `unidadesReferencia`, `salto` o `minimo` de una presentación con precio y sin enviar precio nuevo, el backend recalcula `precio_unitario` desde el `precio_comercial` existente.
@@ -89,4 +90,4 @@ Ejemplos:
 - Migración aplicada con `pnpm exec prisma migrate deploy` el 2026-12-21 sobre la base configurada en `DIRECT_URL`.
 - Verificación posterior: `precio_presentacion` tenía 24 filas, 0 con `precio_comercial` nulo o no positivo; `pedido_detalle` tenía 10 filas históricas con `precio_comercial` y `unidades_referencia` en `NULL`.
 - Nota: `prisma migrate status` reportó una migración presente en la BD (`20261206120000_fase1_seguridad_auth`) que no está en `prisma/migrations` local; no se tocó ni se creó un archivo para ella. Tenerlo en cuenta al comparar historiales.
-- Pendiente fuera de este cambio: el agente Marketplace (`useMarketplaceProducto.ts`) aún envía solo `precioUnitario`; revisar si debe consumir `precioComercial` para `PACK`.
+- Marketplace: `useMarketplaceProducto.ts` envía precios comerciales y geometría de presentaciones (`minimo`, `salto`, `unidadesReferencia`); el agente publica el importe mínimo de compra de la presentación activa más mínima, no el precio unitario de referencia.

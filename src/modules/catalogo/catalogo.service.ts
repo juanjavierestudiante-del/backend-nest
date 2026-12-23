@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { precioMinimoCompraPresentacion } from '../../common/utils/presentacion-comercial.util.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { ListarProductosPublicosDto } from './dto/listar-productos-publicos.dto.js';
 import {
@@ -49,6 +50,7 @@ type FilaPresentacionPrecio = {
   minimo: number;
   principal: boolean;
   orden: number;
+  precio_comercial: Prisma.Decimal | string | null;
   precio_unitario: Prisma.Decimal | string | null;
 };
 
@@ -108,6 +110,7 @@ function normalizarArreglo<T>(valor: unknown): T[] {
 type GrupoPresentaciones = {
   presentaciones: PresentacionPublicaDto[];
   precioMin: Prisma.Decimal | null;
+  precioComercialMin: Prisma.Decimal | null;
 };
 
 function normalizarImagenes(valor: unknown): ImagenProductoPublicaDto[] {
@@ -145,9 +148,9 @@ function categoriaDe(fila: FilaListado | FilaDetalle): CategoriaPublicaDto {
 }
 
 /**
- * Groups the flat presentation × principal-price rows by product and keeps the
- * cheapest active price, which is what the listing exposes as
- * `precioUnitarioDesde`.
+ * Groups the flat presentation × principal-price rows by product. Keeps the
+ * cheapest unit reference (`precioUnitarioDesde`) and the cheapest minimum
+ * purchase amount (`precioComercialDesde`) across active presentations.
  */
 function agruparPresentaciones(filas: FilaPresentacionPrecio[]): Map<number, GrupoPresentaciones> {
   const mapa = new Map<number, GrupoPresentaciones>();
@@ -155,11 +158,11 @@ function agruparPresentaciones(filas: FilaPresentacionPrecio[]): Map<number, Gru
   for (const fila of filas) {
     let grupo = mapa.get(fila.id_producto);
     if (!grupo) {
-      grupo = { presentaciones: [], precioMin: null };
+      grupo = { presentaciones: [], precioMin: null, precioComercialMin: null };
       mapa.set(fila.id_producto, grupo);
     }
 
-    grupo.presentaciones.push({
+    const presentacion = {
       idPresentacion: fila.id_presentacion,
       nombre: fila.nombre,
       unidadesReferencia: fila.unidades_referencia,
@@ -167,11 +170,19 @@ function agruparPresentaciones(filas: FilaPresentacionPrecio[]): Map<number, Gru
       minimo: fila.minimo,
       principal: fila.principal,
       orden: fila.orden,
-    });
+    };
+    grupo.presentaciones.push(presentacion);
 
     if (fila.precio_unitario !== null) {
       const precio = new Prisma.Decimal(fila.precio_unitario);
       if (grupo.precioMin === null || precio.lt(grupo.precioMin)) grupo.precioMin = precio;
+    }
+
+    if (fila.precio_comercial !== null) {
+      const precio = precioMinimoCompraPresentacion(fila.precio_comercial, presentacion);
+      if (grupo.precioComercialMin === null || precio.lt(grupo.precioComercialMin)) {
+        grupo.precioComercialMin = precio;
+      }
     }
   }
 
@@ -261,6 +272,7 @@ export class CatalogoService {
     const listas: ListaPrecioPublicaDto[] = [];
     const porLista = new Map<number, ListaPrecioPublicaDto>();
     let precioDesde: Prisma.Decimal | null = null;
+    let precioComercialDesde: Prisma.Decimal | null = null;
 
     for (const filaLista of filasListas) {
       let lista = porLista.get(filaLista.id_lista_precio);
@@ -292,12 +304,20 @@ export class CatalogoService {
         precioReferencia: precioComercial?.toString() ?? null,
       });
 
-      if (
-        filaLista.id_lista_precio === fila.id_lista_principal &&
-        precio !== null &&
-        (precioDesde === null || precio.lt(precioDesde))
-      ) {
-        precioDesde = precio;
+      if (filaLista.id_lista_precio === fila.id_lista_principal && precio !== null) {
+        if (precioDesde === null || precio.lt(precioDesde)) {
+          precioDesde = precio;
+        }
+        if (precioComercial !== null) {
+          const minimoCompra = precioMinimoCompraPresentacion(precioComercial, {
+            unidadesReferencia: filaLista.unidades_referencia,
+            salto: filaLista.salto,
+            minimo: filaLista.minimo,
+          });
+          if (precioComercialDesde === null || minimoCompra.lt(precioComercialDesde)) {
+            precioComercialDesde = minimoCompra;
+          }
+        }
       }
     }
 
@@ -327,6 +347,7 @@ export class CatalogoService {
       rating: precioAString(fila.rating),
       categoria: categoriaDe(fila),
       precioUnitarioDesde: precioDesde?.toString() ?? null,
+      precioComercialDesde: precioComercialDesde?.toString() ?? null,
       presentaciones: presentacionesDesdeListas(filasListas),
       imagenes: normalizarImagenes(fila.imagenes),
       variantes,
@@ -347,6 +368,7 @@ export class CatalogoService {
       rating: precioAString(fila.rating),
       categoria: categoriaDe(fila),
       precioUnitarioDesde: grupo?.precioMin?.toString() ?? null,
+      precioComercialDesde: grupo?.precioComercialMin?.toString() ?? null,
       presentaciones: grupo?.presentaciones ?? [],
       imagenes: normalizarImagenes(fila.imagenes),
     };
@@ -590,6 +612,7 @@ export class CatalogoService {
              pres.minimo,
              pres.principal,
              pres.orden,
+             pp.precio_comercial,
              pp.precio_unitario
         FROM presentacion pres
         INNER JOIN producto prod ON prod.id_producto = pres.id_producto

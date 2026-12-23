@@ -93,9 +93,16 @@ export class ProductoPublicoListadoDto {
   @ApiPropertyOptional({
     type: String,
     nullable: true,
-    description: 'Menor precio unitario activo de la lista principal.',
+    description: 'Menor precio unitario de referencia activo de la lista principal.',
   })
   precioUnitarioDesde!: string | null;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description:
+      'Menor importe mínimo de compra activo de la lista principal (precio del paquete en PACK o total mínimo en TIER/UNIT).',
+  })
+  precioComercialDesde!: string | null;
   @ApiProperty({ type: [PresentacionPublicaDto] }) presentaciones!: PresentacionPublicaDto[];
   @ApiProperty({ type: [ImagenProductoPublicaDto] }) imagenes!: ImagenProductoPublicaDto[];
 }
