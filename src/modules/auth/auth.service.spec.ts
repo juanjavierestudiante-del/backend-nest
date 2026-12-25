@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -15,11 +21,18 @@ import { RegisterDto } from './dto/register.dto.js';
 import { PasswordService } from './password.service.js';
 import { formatRefreshToken, hashRefreshSecret } from './refresh-token.util.js';
 
+const mockVerifyIdToken = jest.fn();
+jest.mock('google-auth-library', () => ({
+  OAuth2Client: jest.fn().mockImplementation(() => ({
+    verifyIdToken: (...args: unknown[]) => mockVerifyIdToken(...args),
+  })),
+}));
+
 type CreateArgs = { data: Record<string, unknown> };
 
 interface PrismaMock {
   usuario: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
-  authAccount: { create: jest.Mock };
+  authAccount: { create: jest.Mock; findUnique: jest.Mock };
   carrito: { create: jest.Mock };
   refreshToken: { findUnique: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
   $transaction: jest.Mock;
@@ -47,7 +60,7 @@ function makeUsuario(overrides: Partial<Usuario> = {}): Usuario {
 function makePrismaMock(): PrismaMock {
   const prisma: PrismaMock = {
     usuario: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
-    authAccount: { create: jest.fn() },
+    authAccount: { create: jest.fn(), findUnique: jest.fn() },
     carrito: { create: jest.fn() },
     refreshToken: { findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),
@@ -88,11 +101,15 @@ function cookieFor(id: number, secret: string = REFRESH_SECRET): string {
   return formatRefreshToken(id, secret);
 }
 
-function setup() {
+function setup(configValues: Record<string, unknown> = { GOOGLE_CLIENT_ID: 'google-client-id' }) {
   const prisma = makePrismaMock();
   const passwords = new PasswordService();
   const jwt = { sign: jest.fn().mockReturnValue('access-token') };
-  const config = { get: jest.fn().mockReturnValue(undefined) };
+  const config = {
+    get: jest.fn((key: string, defaultValue?: unknown) =>
+      key in configValues ? configValues[key] : defaultValue,
+    ),
+  };
   const service = new AuthService(
     prisma as unknown as PrismaService,
     jwt as unknown as JwtService,
@@ -101,6 +118,10 @@ function setup() {
   );
   return { service, prisma, passwords, jwt };
 }
+
+const googleTicket = (payload: Record<string, unknown> | undefined) => ({
+  getPayload: () => payload,
+});
 
 function registerDto(overrides: Partial<RegisterDto> = {}): RegisterDto {
   return {
@@ -253,6 +274,176 @@ describe('AuthService', () => {
       expect(result.usuario).not.toHaveProperty('password');
       expect(JSON.stringify(result.usuario)).not.toContain(hash);
       expect(JSON.stringify(result.usuario)).not.toContain('Password1');
+    });
+  });
+
+  describe('loginGoogle', () => {
+    beforeEach(() => {
+      mockVerifyIdToken.mockReset();
+      mockVerifyIdToken.mockResolvedValue(
+        googleTicket({
+          sub: 'google-sub',
+          email: 'GOOGLE@EXAMPLE.COM',
+          email_verified: true,
+          given_name: 'Gema',
+          family_name: 'López',
+          picture: 'https://example.com/avatar.png',
+        }),
+      );
+    });
+
+    it('reuses an existing GOOGLE account and issues session tokens', async () => {
+      const { service, prisma, jwt } = setup();
+      const usuario = makeUsuario({ email: 'google@example.com', password: null });
+      prisma.authAccount.findUnique.mockResolvedValue({ usuario });
+
+      const result = await service.loginGoogle('google-credential');
+
+      expect(mockVerifyIdToken).toHaveBeenCalledWith({
+        idToken: 'google-credential',
+        audience: 'google-client-id',
+      });
+      expect(prisma.authAccount.findUnique).toHaveBeenCalledWith({
+        where: {
+          provider_providerUserId: { provider: ProveedorAuth.GOOGLE, providerUserId: 'google-sub' },
+        },
+        include: { usuario: true },
+      });
+      expect(prisma.usuario.create).not.toHaveBeenCalled();
+      expect(prisma.authAccount.create).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.create).toHaveBeenCalled();
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: usuario.id_usuario, role: RolUsuario.CLIENTE }),
+      );
+      expect(result.accessToken).toBe('access-token');
+      expect(result.usuario).not.toHaveProperty('password');
+    });
+
+    it('creates a new Google user, its GOOGLE account and its cart', async () => {
+      const { service, prisma } = setup();
+      prisma.authAccount.findUnique.mockResolvedValue(null);
+      prisma.usuario.findUnique.mockResolvedValue(null);
+      prisma.usuario.create.mockImplementation((args: CreateArgs) =>
+        Promise.resolve(
+          makeUsuario({
+            ...(args.data as Partial<Usuario>),
+            id_usuario: 7,
+            telefono: null,
+            password: null,
+          }),
+        ),
+      );
+      prisma.authAccount.create.mockResolvedValue({});
+      prisma.carrito.create.mockResolvedValue({ idCarrito: 1, idUsuario: 7 });
+
+      const result = await service.loginGoogle('google-credential');
+
+      expect(prisma.usuario.create).toHaveBeenCalledWith({
+        data: {
+          nombre: 'Gema',
+          apellido: 'López',
+          email: 'google@example.com',
+          password: null,
+          avatarUrl: 'https://example.com/avatar.png',
+          rol: RolUsuario.CLIENTE,
+          emailVerificado: true,
+        },
+      });
+      expect(prisma.authAccount.create).toHaveBeenCalledWith({
+        data: { idUsuario: 7, provider: ProveedorAuth.GOOGLE, providerUserId: 'google-sub' },
+      });
+      expect(prisma.carrito.create).toHaveBeenCalledWith({ data: { idUsuario: 7 } });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.usuario.id_usuario).toBe(7);
+      expect(result.usuario.telefono).toBeNull();
+    });
+
+    it('links a verified Google email to an existing local account', async () => {
+      const { service, prisma } = setup();
+      const local = makeUsuario({
+        id_usuario: 3,
+        email: 'google@example.com',
+        password: '$argon2id$stored',
+        emailVerificado: false,
+      });
+      prisma.authAccount.findUnique.mockResolvedValue(null);
+      prisma.usuario.findUnique.mockResolvedValue(local);
+      prisma.authAccount.create.mockResolvedValue({});
+      prisma.usuario.update.mockResolvedValue({ ...local, emailVerificado: true });
+
+      const result = await service.loginGoogle('google-credential');
+
+      expect(prisma.authAccount.create).toHaveBeenCalledWith({
+        data: { idUsuario: 3, provider: ProveedorAuth.GOOGLE, providerUserId: 'google-sub' },
+      });
+      expect(prisma.usuario.update).toHaveBeenCalledWith({
+        where: { id_usuario: 3 },
+        data: { emailVerificado: true },
+      });
+      expect(prisma.usuario.create).not.toHaveBeenCalled();
+      expect(prisma.carrito.create).not.toHaveBeenCalled();
+      expect(result.usuario.emailVerificado).toBe(true);
+    });
+
+    it('rejects linking a local account when Google did not verify the email', async () => {
+      const { service, prisma } = setup();
+      mockVerifyIdToken.mockResolvedValue(
+        googleTicket({ sub: 'google-sub', email: 'local@example.com', email_verified: false }),
+      );
+      prisma.authAccount.findUnique.mockResolvedValue(null);
+      prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ email: 'local@example.com', password: '$argon2id$stored' }),
+      );
+
+      await expect(service.loginGoogle('google-credential')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(prisma.authAccount.create).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects inactive Google and local accounts', async () => {
+      const google = setup();
+      google.prisma.authAccount.findUnique.mockResolvedValue({
+        usuario: makeUsuario({ estado: EstadoGenerico.Inactivo }),
+      });
+      await expect(google.service.loginGoogle('google-credential')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(google.prisma.refreshToken.create).not.toHaveBeenCalled();
+
+      const local = setup();
+      local.prisma.authAccount.findUnique.mockResolvedValue(null);
+      local.prisma.usuario.findUnique.mockResolvedValue(
+        makeUsuario({ estado: EstadoGenerico.Inactivo, password: '$argon2id$stored' }),
+      );
+      await expect(local.service.loginGoogle('google-credential')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(local.prisma.authAccount.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid tokens and payloads without subject or email', async () => {
+      const { service, prisma } = setup();
+      mockVerifyIdToken.mockRejectedValueOnce(new Error('invalid token'));
+      await expect(service.loginGoogle('bad')).rejects.toBeInstanceOf(UnauthorizedException);
+
+      mockVerifyIdToken.mockResolvedValueOnce(googleTicket({ sub: 'google-sub' }));
+      await expect(service.loginGoogle('bad')).rejects.toBeInstanceOf(UnauthorizedException);
+
+      mockVerifyIdToken.mockResolvedValueOnce(googleTicket({ email: 'google@example.com' }));
+      await expect(service.loginGoogle('bad')).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(prisma.authAccount.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('returns 503 when GOOGLE_CLIENT_ID is not configured', async () => {
+      const { service, prisma } = setup({});
+
+      await expect(service.loginGoogle('google-credential')).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(mockVerifyIdToken).not.toHaveBeenCalled();
+      expect(prisma.authAccount.findUnique).not.toHaveBeenCalled();
     });
   });
 

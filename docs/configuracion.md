@@ -16,6 +16,7 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 | `DIRECT_URL` | Sí | `postgresql://USER:PASS@ep-xxxx.REGION.aws.neon.tech/neondb?sslmode=require` | Cadena de conexión directa (host sin `-pooler`) requerida por Prisma Migrate (`prisma migrate deploy` o `prisma migrate dev`). Debe incluir `sslmode=require`. |
 | `FRONTEND_URL` | Sí | `http://localhost:5173` | Origen exacto del frontend (con protocolo y sin comodines ni barra final) utilizado para configurar CORS y la confianza de cookies. |
 | `JWT_SECRET` | Sí | `super-secret-key-min-32-chars` | Secreto criptográfico utilizado para firmar y verificar tokens JWT de acceso y de refresco. |
+| `GOOGLE_CLIENT_ID` | No | `your-google-oauth-web-client-id.apps.googleusercontent.com` | Client ID OAuth Web de Google. Debe coincidir con `VITE_GOOGLE_CLIENT_ID`. Si falta, `POST /auth/google` responde `503`. |
 | `PORT` | No | `3000` | Puerto TCP en el que escucha el servidor HTTP de NestJS. Si no se especifica, usa el puerto `3000`. |
 | `NODE_ENV` | No | `development` | Entorno de ejecución (`development`, `production`, `test`). En `production` se deshabilita Swagger y se ajustan formatos de logs. |
 | `JWT_EXPIRES_IN` | No | `15m` | Tiempo de expiración del Access Token (header `Authorization: Bearer`). Formato `15m`, `1h`, `30s`. Si no se define, el valor por defecto es `15m`. |
@@ -37,7 +38,7 @@ A continuación se listan todas las variables reconocidas por el sistema, obteni
 ### Clasificación por uso
 
 - **Runtime obligatorias:** `DATABASE_URL`, `DIRECT_URL`, `FRONTEND_URL`, `JWT_SECRET`. `DIRECT_URL` es obligatoria para arrancar (la valida `validateEnv`) y para el build (`prisma.config.ts` la lee en `prisma generate`), aunque las migraciones también la usen.
-- **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_PATH`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
+- **Runtime opcionales:** `PORT`, `NODE_ENV`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `GOOGLE_CLIENT_ID`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_PATH`, `TRUST_PROXY`, `AUTH_THROTTLE_LIMIT`, `PRISMA_TX_TIMEOUT_MS`, `PRISMA_TX_MAX_WAIT_MS`, `PRISMA_LOG_QUERIES`, `CLOUDINARY_*`.
 - **Solo migraciones/CLI (además de runtime):** `DIRECT_URL`.
 - **Solo seed:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
 - **Sin consumidor actual:** `REDIS_URL` no se usa en el código; puede eliminarse de los `.env` locales cuando se confirme que no hay otra herramienta que la lea.

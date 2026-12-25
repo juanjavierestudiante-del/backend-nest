@@ -20,6 +20,7 @@ import { CurrentUser, type AuthUser } from '../../common/decorators/current-user
 import { Public } from '../../common/decorators/public.decorator.js';
 import { authThrottleLimit, AUTH_THROTTLE_TTL_MS } from './auth-throttle.js';
 import { AuthService, type AuthResult } from './auth.service.js';
+import { GoogleLoginDto } from './dto/google-login.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { ActualizarPerfilDto } from './dto/actualizar-perfil.dto.js';
@@ -64,6 +65,16 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: Response) {
     const result = await this.authService.login(dto);
+    setRefreshCookie(res, result.refreshToken, this.cookieSettings);
+    return this.toResponse(result);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: authThrottleLimit, ttl: AUTH_THROTTLE_TTL_MS } })
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  async google(@Body() dto: GoogleLoginDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.loginGoogle(dto.credential);
     setRefreshCookie(res, result.refreshToken, this.cookieSettings);
     return this.toResponse(result);
   }

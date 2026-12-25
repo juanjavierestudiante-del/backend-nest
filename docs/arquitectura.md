@@ -127,7 +127,7 @@ Para evitar condiciones de carrera, doble gasto o actualizaciones perdidas (*los
   - **Refresh Token**: Se transmite exclusivamente a través de una cookie `httpOnly` (`SameSite` y `Secure` según entorno). En la base de datos se almacena **únicamente el hash criptográfico** del token.
   - **Rotación y Detección de Reuso**: En cada llamada a `POST /auth/refresh`, el token actual se invalida y se emite uno nuevo. Si se detecta un intento de uso de un refresh token revocado o ya consumido, se revocan automáticamente todas las sesiones activas del usuario por sospecha de compromiso.
 - **Hasheo de Contraseñas**: Todas las credenciales se procesan con **Argon2id**; jamás se manipulan ni persisten en texto plano.
-- **Protección Throttler**: Los endpoints sensibles a fuerza bruta (`/auth/login`, `/auth/refresh`, `/auth/register`) cuentan con límites independientes configurables vía `AUTH_THROTTLE_LIMIT`.
+- **Protección Throttler**: Los endpoints sensibles a fuerza bruta (`/auth/login`, `/auth/google`, `/auth/refresh`, `/auth/register`) cuentan con límites independientes configurables vía `AUTH_THROTTLE_LIMIT`.
 
 ---
 

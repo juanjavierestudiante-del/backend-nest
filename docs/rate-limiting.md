@@ -5,6 +5,7 @@
 | Endpoint | Límite | Ventana | Definido en |
 | --- | --- | --- | --- |
 | `POST /auth/login` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
+| `POST /auth/google` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/refresh` | 10 | 15 min (`900_000`) | `@Throttle` en `auth.controller.ts` |
 | `POST /auth/register` | 10 | 1 h (`3_600_000`) | `@Throttle` en `auth.controller.ts` |
 

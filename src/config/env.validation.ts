@@ -50,6 +50,10 @@ export class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
+  GOOGLE_CLIENT_ID?: string;
+
+  @IsOptional()
+  @IsString()
   @Matches(FORMATO_DURACION, {
     message: 'JWT_EXPIRES_IN must look like 15m, 12h or 7d',
   })

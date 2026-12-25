@@ -80,6 +80,14 @@ describe('validateEnv', () => {
     }
   });
 
+  it('keeps GOOGLE_CLIENT_ID optional', () => {
+    expect(validateEnv({ ...base }).GOOGLE_CLIENT_ID).toBeUndefined();
+    expect(
+      validateEnv({ ...base, GOOGLE_CLIENT_ID: 'client.apps.googleusercontent.com' })
+        .GOOGLE_CLIENT_ID,
+    ).toBe('client.apps.googleusercontent.com');
+  });
+
   it('throws when DATABASE_URL is missing', () => {
     const { DATABASE_URL: _omitted, ...rest } = base;
     expect(() => validateEnv(rest)).toThrow(/DATABASE_URL/);

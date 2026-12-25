@@ -17,6 +17,7 @@ Controlador: `src/modules/auth/auth.controller.ts`
 | --- | --- | --- |
 | `POST /auth/register` | Público | Registra una cuenta nueva con rol `CLIENTE`, genera un carrito inicial y emite tokens. |
 | `POST /auth/login` | Público | Autentica con email y contraseña (Argon2); entrega access token y setea cookie de refresh token. |
+| `POST /auth/google` | Público | Valida un ID token de Google, vincula o crea la cuenta y emite la sesión. |
 | `POST /auth/refresh` | Público | Rota el refresh token recibido vía cookie httpOnly y emite un nuevo access token. |
 | `POST /auth/logout` | Público | Revoca el refresh token activo y limpia la cookie del navegador. |
 | `GET /auth/me` | Autenticado (Cualquier rol) | Retorna los datos públicos del usuario de la sesión actual. |
@@ -24,7 +25,7 @@ Controlador: `src/modules/auth/auth.controller.ts`
 
 ### Contrato de sesión
 
-`POST /auth/register`, `POST /auth/login` y `POST /auth/refresh` responden:
+`POST /auth/register`, `POST /auth/login`, `POST /auth/google` y `POST /auth/refresh` responden:
 
 ```json
 {
@@ -85,6 +86,23 @@ Body:
 ```
 
 Errores: `400` validación, `401` credenciales inválidas o cuenta inactiva, `429` rate limit.
+
+### `POST /auth/google`
+
+Body:
+
+```json
+{ "credential": "<google-id-token>" }
+```
+
+- Requiere `GOOGLE_CLIENT_ID` configurado (mismo client ID que `VITE_GOOGLE_CLIENT_ID` del frontend).
+- El backend verifica la firma y audiencia del ID token con `google-auth-library`.
+- Si existe una `AuthAccount` con `provider=GOOGLE` y ese `sub`, inicia sesión con ese usuario.
+- Si el email ya pertenece a una cuenta local, solo vincula la cuenta Google cuando el token indica `email_verified=true`; marca `emailVerificado=true`. Si Google no verificó el correo responde `403`.
+- Si el email no existe, crea un usuario `CLIENTE` sin contraseña, su `AuthAccount GOOGLE` y su carrito en una transacción.
+- Las cuentas Google nuevas no tienen teléfono y el frontend las redirige a `/completar-cuenta`, que usa `PATCH /auth/profile`.
+
+Errores: `400` validación, `401` token inválido o cuenta inactiva, `403` correo no verificado por Google, `429` rate limit, `503` `GOOGLE_CLIENT_ID` no configurado.
 
 ### `POST /auth/refresh`
 

@@ -1,11 +1,14 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { OAuth2Client, type TokenPayload } from 'google-auth-library';
 import {
   EstadoGenerico,
   Prisma,
@@ -19,6 +22,7 @@ import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { ActualizarPerfilDto } from './dto/actualizar-perfil.dto.js';
 import { toUsuarioPublico, UsuarioPublicoDto } from './dto/usuario-publico.dto.js';
+import { normalizarEmail } from '../../common/utils/auth.helpers.js';
 import { PasswordService } from './password.service.js';
 import {
   DEFAULT_REFRESH_TTL_MS,
@@ -50,6 +54,11 @@ export interface PerfilActualizado {
 
 const MENSAJE_CREDENCIALES = 'Credenciales inválidas';
 const MENSAJE_DUPLICADO = 'El email o el teléfono ya están registrados';
+const MENSAJE_GOOGLE_INVALIDO = 'No se pudo iniciar sesión con Google';
+const MENSAJE_GOOGLE_NO_CONFIGURADO = 'Google Login no está configurado';
+const MENSAJE_GOOGLE_EMAIL_NO_VERIFICADO = 'Google no confirmó este correo electrónico';
+
+const googleClient = new OAuth2Client();
 
 @Injectable()
 export class AuthService {
@@ -125,6 +134,97 @@ export class AuthService {
 
     const passwordValido = await this.passwords.verify(usuario.password, dto.password);
     if (!passwordValido || usuario.estado !== EstadoGenerico.Activo) {
+      throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+    }
+
+    return {
+      usuario: toUsuarioPublico(usuario),
+      accessToken: this.issueAccessToken(usuario),
+      refreshToken: await this.createRefreshToken(usuario.id_usuario),
+    };
+  }
+
+  async loginGoogle(credential: string): Promise<AuthResult> {
+    const clientId = this.config.get<string>('GOOGLE_CLIENT_ID');
+    if (!clientId) {
+      throw new ServiceUnavailableException(MENSAJE_GOOGLE_NO_CONFIGURADO);
+    }
+
+    let payload: TokenPayload | undefined;
+    try {
+      const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: clientId });
+      payload = ticket.getPayload();
+    } catch {
+      throw new UnauthorizedException(MENSAJE_GOOGLE_INVALIDO);
+    }
+    if (!payload?.sub || !payload.email) {
+      throw new UnauthorizedException(MENSAJE_GOOGLE_INVALIDO);
+    }
+
+    const providerUserId = payload.sub;
+    const cuenta = await this.prisma.authAccount.findUnique({
+      where: {
+        provider_providerUserId: { provider: ProveedorAuth.GOOGLE, providerUserId },
+      },
+      include: { usuario: true },
+    });
+
+    let usuario: Usuario;
+    if (cuenta) {
+      if (cuenta.usuario.estado !== EstadoGenerico.Activo) {
+        throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+      }
+      usuario = cuenta.usuario;
+    } else {
+      const email = normalizarEmail(payload.email);
+      const existente = await this.prisma.usuario.findUnique({ where: { email } });
+      if (existente) {
+        if (existente.estado !== EstadoGenerico.Activo) {
+          throw new UnauthorizedException(MENSAJE_CREDENCIALES);
+        }
+        if (payload.email_verified !== true) {
+          throw new ForbiddenException(MENSAJE_GOOGLE_EMAIL_NO_VERIFICADO);
+        }
+        usuario = await this.prisma.$transaction(async (tx) => {
+          await tx.authAccount.create({
+            data: {
+              idUsuario: existente.id_usuario,
+              provider: ProveedorAuth.GOOGLE,
+              providerUserId,
+            },
+          });
+          return tx.usuario.update({
+            where: { id_usuario: existente.id_usuario },
+            data: { emailVerificado: true },
+          });
+        });
+      } else {
+        usuario = await this.prisma.$transaction(async (tx) => {
+          const creado = await tx.usuario.create({
+            data: {
+              nombre: (payload.given_name || payload.name || 'Usuario').trim(),
+              apellido: payload.family_name?.trim() || null,
+              email,
+              password: null,
+              avatarUrl: payload.picture || null,
+              rol: RolUsuario.CLIENTE,
+              emailVerificado: payload.email_verified === true,
+            },
+          });
+          await tx.authAccount.create({
+            data: {
+              idUsuario: creado.id_usuario,
+              provider: ProveedorAuth.GOOGLE,
+              providerUserId,
+            },
+          });
+          await tx.carrito.create({ data: { idUsuario: creado.id_usuario } });
+          return creado;
+        });
+      }
+    }
+
+    if (usuario.estado !== EstadoGenerico.Activo) {
       throw new UnauthorizedException(MENSAJE_CREDENCIALES);
     }
 
