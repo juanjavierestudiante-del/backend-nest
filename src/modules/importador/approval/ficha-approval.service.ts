@@ -244,14 +244,56 @@ export class FichaApprovalService {
         category.name,
         category.slug,
       );
-      if (!found) {
+      if (found) {
+        if (!isHumanConfirmed(category.status)) {
+          addUnique(blockers, 'La categoría debe ser confirmada por el usuario.');
+        } else if (currentDependency && !currentDependency.satisfied) {
+          addUnique(blockers, currentDependency.reason);
+        } else {
+          categoryOk = true;
+        }
+      } else if (category.exists === true || category.idCategoria !== null) {
         addUnique(blockers, 'La categoría debe ser una categoría hoja activa válida.');
-      } else if (!isHumanConfirmed(category.status)) {
-        addUnique(blockers, 'La categoría debe ser confirmada por el usuario.');
-      } else if (currentDependency && !currentDependency.satisfied) {
-        addUnique(blockers, currentDependency.reason);
       } else {
-        categoryOk = true;
+        const newName = (category.name ?? '').trim();
+        const newSlug = (category.slug ?? '').trim();
+        const collides =
+          Boolean(newName) &&
+          catalogSnapshot.categories.some(
+            (item) =>
+              normalizeKey(item.name) === normalizeKey(newName) ||
+              (newSlug && normalizeKey(item.slug) === normalizeKey(newSlug)),
+          );
+        const parentOk =
+          category.idCategoriaPadre === undefined ||
+          category.idCategoriaPadre === null ||
+          catalogSnapshot.categories.some(
+            (item) => item.id === category.idCategoriaPadre && item.active,
+          );
+        if (!newName) {
+          addUnique(blockers, 'La categoría nueva necesita un nombre.');
+        } else if (newName.length > 100) {
+          addUnique(blockers, 'El nombre de la categoría supera 100 caracteres.');
+        } else if (collides) {
+          addUnique(
+            blockers,
+            `Ya existe una categoría con ese nombre o slug en el catálogo; elige otra o selecciónala.`,
+          );
+        } else if (!parentOk) {
+          addUnique(
+            blockers,
+            'La categoría padre seleccionada no existe o está inactiva.',
+          );
+        } else if (!isHumanConfirmed(category.status)) {
+          addUnique(
+            blockers,
+            `La categoría nueva "${newName}" debe ser confirmada por el usuario.`,
+          );
+        } else if (currentDependency && !currentDependency.satisfied) {
+          addUnique(blockers, currentDependency.reason);
+        } else {
+          categoryOk = true;
+        }
       }
     }
 
@@ -274,13 +316,10 @@ export class FichaApprovalService {
       } else if (!axisConfirmed) {
         addUnique(blockers, 'El eje de variantes debe ser confirmado por el usuario.');
       } else {
+        // Un atributo principal inexistente se crea al publicar tras la
+        // confirmacion humana; solo se bloquea si existe y esta inactivo.
         const axisAttribute = this.catalog.findAttribute(catalogSnapshot, axisName);
-        if (!axisAttribute) {
-          addUnique(
-            blockers,
-            `El atributo principal "${axisName}" no existe en el catálogo activo.`,
-          );
-        } else if (!axisAttribute.active) {
+        if (axisAttribute && !axisAttribute.active) {
           addUnique(blockers, `El atributo principal "${axisName}" está inactivo.`);
         } else {
           axisOk = true;

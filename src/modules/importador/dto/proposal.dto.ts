@@ -114,6 +114,12 @@ export class EstablecerCategoriaPropuestaDto {
   @Min(1)
   idCategoria?: number;
 
+  @ApiPropertyOptional({ description: 'Padre opcional para una categoría nueva' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  idCategoriaPadre?: number | null;
+
   @ApiPropertyOptional({ maxLength: 100 })
   @IsOptional()
   @IsString()
@@ -125,6 +131,14 @@ export class EstablecerCategoriaPropuestaDto {
   @IsString()
   @MaxLength(150)
   slug?: string;
+
+  @ApiPropertyOptional({
+    enum: ['proposed', 'accepted', 'rejected', 'edited', 'needs_confirmation'],
+    description: 'Confirmar o rechazar la categoría actualmente propuesta',
+  })
+  @IsOptional()
+  @IsIn(['proposed', 'accepted', 'rejected', 'edited', 'needs_confirmation'])
+  status?: string;
 }
 
 export class CrearAtributoPropuestaDto {

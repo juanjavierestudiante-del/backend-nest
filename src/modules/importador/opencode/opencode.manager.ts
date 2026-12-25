@@ -32,6 +32,7 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   private readonly externalBaseUrl: string | null;
   private readonly externalPassword: string | null;
   private readonly externalPasswordFile: string;
+  private readonly externalMode: boolean;
 
   private statusValue: ManagerStatus = 'stopped';
   private version: string | null = null;
@@ -54,6 +55,10 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   ) {
     const rawEnabled = this.config.get<string | boolean>('IMPORTADOR_ENABLED');
     this.enabled = rawEnabled === true || rawEnabled === 'true';
+    this.externalMode =
+      String(this.config.get<string>('IMPORTADOR_MODE') ?? '')
+        .trim()
+        .toLowerCase() === 'external';
     this.externalBaseUrl = this.config.get<string>('OPENCODE_BASE_URL')?.trim() || null;
     this.managed = this.parseBoolean(
       this.config.get<string | boolean>('OPENCODE_MANAGED'),
@@ -78,7 +83,7 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   }
 
   onApplicationBootstrap(): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.externalMode) {
       this.statusValue = 'disabled';
       return;
     }
@@ -94,6 +99,10 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  isExternalMode(): boolean {
+    return this.externalMode;
   }
 
   isStopping(): boolean {
@@ -114,8 +123,8 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
 
   getStatus(): OpenCodeStatus {
     return {
-      enabled: this.enabled,
-      managed: this.managed,
+      enabled: this.enabled && !this.externalMode,
+      managed: this.externalMode ? false : this.managed,
       connected: this.statusValue === 'ready',
       starting: this.statusValue === 'starting',
       version: this.version,
@@ -129,6 +138,7 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   }
 
   async ensureStarted(): Promise<OpenCodeStatus> {
+    if (this.externalMode) return this.getStatus();
     if (!this.enabled) return this.getStatus();
     if (this.statusValue === 'ready' && this.client.hasEndpoint()) return this.getStatus();
     if (this.startPromise) {
@@ -145,6 +155,11 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   }
 
   async start(): Promise<OpenCodeStatus> {
+    if (this.externalMode) {
+      throw new ServiceUnavailableException(
+        'El importador está en modo externo: OpenCode se gestiona fuera del backend.',
+      );
+    }
     if (!this.enabled) {
       throw new ServiceUnavailableException('El importador está deshabilitado.');
     }
@@ -203,6 +218,11 @@ export class OpenCodeManagerService implements OnApplicationBootstrap, OnModuleD
   }
 
   async restart(): Promise<OpenCodeStatus> {
+    if (this.externalMode) {
+      throw new ServiceUnavailableException(
+        'El importador está en modo externo: OpenCode se gestiona fuera del backend.',
+      );
+    }
     if (!this.enabled) {
       throw new ServiceUnavailableException('El importador está deshabilitado.');
     }

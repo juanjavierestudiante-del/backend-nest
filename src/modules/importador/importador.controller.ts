@@ -36,6 +36,8 @@ import {
   ActualizarBorradorDto,
 } from './dto/crear-borrador.dto.js';
 import { EnviarMensajeDto } from './dto/enviar-mensaje.dto.js';
+import { IngestarPropuestaExternaDto } from './dto/ingestar-propuesta-externa.dto.js';
+import { CrearAtributoLibrePropuestaDto } from './dto/crear-atributo-libre-propuesta.dto.js';
 import { PublicarProductoDto } from './dto/publicar-producto.dto.js';
 import { CrearBusquedaImagenExploratoriaDto } from './dto/exploratory-image-search.dto.js';
 import {
@@ -239,6 +241,46 @@ export class ImportadorController {
       },
     );
     return { data: { runId: result.runId } };
+  }
+
+  @Post('drafts/:id/proposals/external')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse()
+  async ingestExternalProposal(
+    @Param('id') id: string,
+    @Body() dto: IngestarPropuestaExternaDto,
+  ): Promise<{ data: unknown }> {
+    return {
+      data: await this.importador.ingestExternalProposal(id, {
+        text: dto.text,
+        scope: dto.scope as ProposalRegenerationScope | undefined,
+        expectedRevision: dto.expectedRevision,
+        instruction: dto.instruction,
+      }),
+    };
+  }
+
+  @Post('drafts/:id/proposals/attributes/custom')
+  @ApiCreatedResponse()
+  async createCustomProposalAttribute(
+    @Param('id') id: string,
+    @Body() dto: CrearAtributoLibrePropuestaDto,
+  ): Promise<{ data: unknown }> {
+    return {
+      data: await this.importador.createCustomProposalAttribute(id, {
+        name: dto.name,
+        value: dto.value,
+        type: dto.type,
+        reason: dto.reason,
+      }),
+    };
+  }
+
+  @Post('drafts/:id/accept-all')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse()
+  async acceptAllProposal(@Param('id') id: string): Promise<{ data: unknown }> {
+    return { data: await this.importador.acceptAllProposal(id) };
   }
 
   @Post('drafts/:id/approve')
@@ -448,8 +490,10 @@ export class ImportadorController {
     return {
       data: await this.importador.updateProposalCategory(id, {
         idCategoria: dto.idCategoria,
+        idCategoriaPadre: dto.idCategoriaPadre,
         name: dto.name,
         slug: dto.slug,
+        status: dto.status as ProposalStatus | undefined,
       }),
     };
   }

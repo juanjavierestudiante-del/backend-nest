@@ -4,7 +4,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EstadoGenerico, EstadoProducto, Prisma, TipoAtributo } from '@prisma/client';
+import {
+  EstadoGenerico,
+  EstadoProducto,
+  Prisma,
+  TipoAtributo,
+  TipoVisualizacionAtributo,
+} from '@prisma/client';
 import { mapCatalogoError } from '../../common/utils/catalogo-error.util.js';
 import {
   esPresentacionPack,
@@ -302,7 +308,11 @@ export function toVarianteAdminDto(row: VarianteRow): VarianteAdminDto {
 }
 
 export interface CrearProductoCompletoAtributo {
-  idAtributo: number;
+  idAtributo?: number | null;
+  nombre?: string;
+  tipo?: 'TEXTO' | 'NUMERO' | 'BOOLEANO';
+  unidad?: string | null;
+  tipoVisualizacion?: 'text' | 'color';
   valorTexto?: string | null;
   valorNumero?: string | null;
   valorBooleano?: boolean | null;
@@ -311,9 +321,17 @@ export interface CrearProductoCompletoAtributo {
 
 export interface CrearProductoCompletoVariante {
   idValor?: number | null;
+  valor?: string;
   idMarca?: number | null;
   codigoBarras?: string | null;
   peso?: string | null;
+}
+
+export interface CrearProductoCompletoAtributoPrincipalNuevo {
+  nombre: string;
+  tipo: 'TEXTO' | 'NUMERO' | 'BOOLEANO';
+  unidad?: string | null;
+  tipoVisualizacion?: 'text' | 'color';
 }
 
 export interface CrearProductoCompletoPresentacion {
@@ -327,9 +345,19 @@ export interface CrearProductoCompletoPresentacion {
   precioPrincipal?: string;
 }
 
+export interface CrearProductoCompletoCategoriaNueva {
+  nombre: string;
+  slug?: string;
+  idCategoriaPadre?: number | null;
+  descripcion?: string | null;
+  orden?: number;
+}
+
 export interface CrearProductoCompletoDto {
-  idCategoria: number;
+  idCategoria?: number | null;
+  categoriaNueva?: CrearProductoCompletoCategoriaNueva | null;
   idAtributoPrincipal?: number | null;
+  atributoPrincipalNuevo?: CrearProductoCompletoAtributoPrincipalNuevo | null;
   nombre: string;
   descripcionCorta?: string | null;
   descripcion?: string | null;
@@ -457,9 +485,76 @@ export class ProductosService {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      // La publicación puede crear categoria, atributos, valores de eje,
+      // variantes, presentaciones y precio con decenas de consultas sobre
+      // Neon; el limite interactivo por defecto de 5 s resulta insuficiente.
+      return await this.prisma.$transaction(
+        async (tx) => {
+        let idCategoria = dto.idCategoria ?? null;
+        if (idCategoria === null && dto.categoriaNueva) {
+          const nueva = dto.categoriaNueva;
+          const nombreCategoria = nueva.nombre.trim();
+          if (!nombreCategoria) {
+            throw new BadRequestException('La categoría nueva necesita un nombre.');
+          }
+          if (nombreCategoria.length > 100) {
+            throw new BadRequestException(
+              'El nombre de la categoría supera 100 caracteres.',
+            );
+          }
+          const slugCategoria = nueva.slug?.trim() || generarSlug(nombreCategoria);
+          if (!slugCategoria) {
+            throw new BadRequestException(
+              'El nombre de la categoría no permite generar un slug válido.',
+            );
+          }
+          const idPadre = nueva.idCategoriaPadre ?? null;
+          if (idPadre !== null) {
+            const padre = await tx.categoria.findUnique({
+              where: { idCategoria: idPadre },
+              select: { idCategoria: true, estado: true },
+            });
+            if (!padre) throw new NotFoundException('Categoría padre no encontrada.');
+            if (padre.estado !== EstadoGenerico.Activo) {
+              throw new ConflictException('La categoría padre no está activa.');
+            }
+          }
+          const duplicada = await tx.categoria.findFirst({
+            where: {
+              OR: [
+                { slug: slugCategoria },
+                {
+                  nombre: { equals: nombreCategoria, mode: 'insensitive' },
+                  idCategoriaPadre: idPadre,
+                },
+              ],
+            },
+            select: { idCategoria: true },
+          });
+          if (duplicada) {
+            throw new ConflictException(
+              'Ya existe una categoría con ese nombre o slug en esa ubicación.',
+            );
+          }
+          const categoriaCreada = await tx.categoria.create({
+            data: {
+              nombre: nombreCategoria,
+              slug: slugCategoria,
+              idCategoriaPadre: idPadre,
+              descripcion: nueva.descripcion ?? null,
+              orden: nueva.orden ?? 0,
+            },
+            select: { idCategoria: true },
+          });
+          idCategoria = categoriaCreada.idCategoria;
+        }
+        if (idCategoria === null) {
+          throw new BadRequestException(
+            'Debes indicar una categoría existente o una categoría nueva.',
+          );
+        }
         const categoria = await tx.categoria.findUnique({
-          where: { idCategoria: dto.idCategoria },
+          where: { idCategoria },
           include: { subcategorias: { select: { idCategoria: true } } },
         });
         if (!categoria) throw new NotFoundException('Categoría no encontrada.');
@@ -472,9 +567,17 @@ export class ProductosService {
           throw new ConflictException('La categoría no está activa.');
         }
 
-        if (dto.idAtributoPrincipal !== undefined && dto.idAtributoPrincipal !== null) {
+        let idAtributoPrincipal = dto.idAtributoPrincipal ?? null;
+        if (idAtributoPrincipal === null && dto.atributoPrincipalNuevo) {
+          const resuelto = await this.resolverOCrearAtributoCatalogo(
+            tx,
+            dto.atributoPrincipalNuevo,
+          );
+          idAtributoPrincipal = resuelto.idAtributo;
+        }
+        if (idAtributoPrincipal !== null) {
           const principal = await tx.atributo.findUnique({
-            where: { idAtributo: dto.idAtributoPrincipal },
+            where: { idAtributo: idAtributoPrincipal },
             select: { idAtributo: true, estado: true },
           });
           if (!principal || principal.estado !== EstadoGenerico.Activo) {
@@ -486,8 +589,8 @@ export class ProductosService {
 
         const nuevo = await tx.producto.create({
           data: {
-            idCategoria: dto.idCategoria,
-            idAtributoPrincipal: dto.idAtributoPrincipal ?? null,
+            idCategoria,
+            idAtributoPrincipal,
             nombre,
             slug,
             descripcionCorta: dto.descripcionCorta ?? null,
@@ -512,18 +615,39 @@ export class ProductosService {
         const vistosAtributos = new Set<number>();
         for (let index = 0; index < dto.atributos.length; index += 1) {
           const item = dto.atributos[index];
-          if (vistosAtributos.has(item.idAtributo)) {
+          let atributo: { idAtributo: number; tipo: TipoAtributo; estado: EstadoGenerico };
+          if (item.idAtributo !== undefined && item.idAtributo !== null) {
+            const existente = await tx.atributo.findUnique({
+              where: { idAtributo: item.idAtributo },
+              select: { idAtributo: true, tipo: true, estado: true },
+            });
+            if (!existente) throw new NotFoundException('Atributo no encontrado.');
+            if (existente.estado !== EstadoGenerico.Activo) {
+              throw new ConflictException('El atributo no está activo.');
+            }
+            atributo = existente;
+          } else {
+            if (!item.nombre || !item.tipo) {
+              throw new BadRequestException(
+                'Un atributo nuevo necesita nombre y tipo (TEXTO, NUMERO o BOOLEANO).',
+              );
+            }
+            const resuelto = await this.resolverOCrearAtributoCatalogo(tx, {
+              nombre: item.nombre,
+              tipo: item.tipo,
+              unidad: item.unidad,
+              tipoVisualizacion: item.tipoVisualizacion,
+            });
+            atributo = {
+              idAtributo: resuelto.idAtributo,
+              tipo: resuelto.tipo,
+              estado: EstadoGenerico.Activo,
+            };
+          }
+          if (vistosAtributos.has(atributo.idAtributo)) {
             throw new ConflictException('El producto ya tiene ese atributo secundario.');
           }
-          vistosAtributos.add(item.idAtributo);
-          const atributo = await tx.atributo.findUnique({
-            where: { idAtributo: item.idAtributo },
-            select: { idAtributo: true, tipo: true, estado: true },
-          });
-          if (!atributo) throw new NotFoundException('Atributo no encontrado.');
-          if (atributo.estado !== EstadoGenerico.Activo) {
-            throw new ConflictException('El atributo no está activo.');
-          }
+          vistosAtributos.add(atributo.idAtributo);
           if (producto.idAtributoPrincipal === atributo.idAtributo) {
             throw new ConflictException(
               'El atributo principal del producto no puede repetirse como secundario.',
@@ -533,7 +657,7 @@ export class ProductosService {
           await tx.productoAtributo.create({
             data: {
               idProducto: producto.idProducto,
-              idAtributo: item.idAtributo,
+              idAtributo: atributo.idAtributo,
               ...valor,
               orden: item.orden ?? index,
             },
@@ -554,19 +678,30 @@ export class ProductosService {
           }
           const valoresVistos = new Set<number>();
           for (const item of dto.variantes) {
-            if (item.idValor === undefined || item.idValor === null) {
-              throw new BadRequestException(
-                'idValor es obligatorio para un producto con atributo principal.',
+            let idValor = item.idValor ?? null;
+            if (idValor === null) {
+              const valorTexto = item.valor === undefined || item.valor === null
+                ? ''
+                : String(item.valor).trim();
+              if (!valorTexto) {
+                throw new BadRequestException(
+                  'Cada variante necesita un valor nuevo o un idValor para un producto con atributo principal.',
+                );
+              }
+              idValor = await this.resolverOCrearValorCatalogo(
+                tx,
+                producto.idAtributoPrincipal,
+                valorTexto,
               );
             }
-            if (valoresVistos.has(item.idValor)) {
+            if (valoresVistos.has(idValor)) {
               throw new ConflictException('El producto ya tiene una variante con ese valor.');
             }
-            valoresVistos.add(item.idValor);
+            valoresVistos.add(idValor);
             await this.assertValorPrincipalActivo(
               tx,
               producto.idAtributoPrincipal,
-              item.idValor,
+              idValor,
             );
             const idListaPrecio = idListaPrincipal;
             await this.assertListaActivaDelProducto(
@@ -588,7 +723,7 @@ export class ProductosService {
             await tx.productoVariante.create({
               data: {
                 idProducto: producto.idProducto,
-                idValor: item.idValor,
+                idValor,
                 idListaPrecio,
                 idMarca: item.idMarca ?? null,
                 sku: '',
@@ -662,7 +797,9 @@ export class ProductosService {
           select: PRODUCTO_ADMIN_SELECT,
         });
         return toProductoAdminDto(activado);
-      });
+        },
+        { timeout: 30_000, maxWait: 10_000 },
+      );
     } catch (error) {
       throw mapCatalogoError(error, 'Ya existe un producto con ese nombre o slug.');
     }
@@ -1920,6 +2057,107 @@ export class ProductosService {
       throw new ConflictException('El producto no tiene lista principal.');
     }
     return idListaPrincipal;
+  }
+
+  /**
+   * Busca un atributo del catálogo por nombre (sin distinguir mayúsculas) o lo
+   * crea dentro de la misma transacción de publicación. No reactiva atributos
+   * inactivos ni cambia el tipo de uno existente.
+   */
+  private async resolverOCrearAtributoCatalogo(
+    tx: Prisma.TransactionClient,
+    input: {
+      nombre: string;
+      tipo: 'TEXTO' | 'NUMERO' | 'BOOLEANO';
+      unidad?: string | null;
+      tipoVisualizacion?: 'text' | 'color';
+    },
+  ): Promise<{ idAtributo: number; tipo: TipoAtributo }> {
+    const nombre = input.nombre.trim();
+    if (!nombre) throw new BadRequestException('El atributo nuevo necesita un nombre.');
+    if (nombre.length > 100) {
+      throw new BadRequestException('El nombre del atributo supera 100 caracteres.');
+    }
+    if (!['TEXTO', 'NUMERO', 'BOOLEANO'].includes(input.tipo)) {
+      throw new BadRequestException(
+        'El atributo nuevo necesita un tipo confirmado (TEXTO, NUMERO o BOOLEANO).',
+      );
+    }
+    const tipo = input.tipo as TipoAtributo;
+    const unidadTexto = input.unidad == null ? '' : input.unidad.trim();
+    const unidad = unidadTexto === '' ? null : unidadTexto;
+    if (tipo !== TipoAtributo.NUMERO && unidad !== null) {
+      throw new BadRequestException('La unidad solo se permite para atributos NUMERO.');
+    }
+    if (unidad !== null && unidad.length > 20) {
+      throw new BadRequestException('La unidad del atributo supera 20 caracteres.');
+    }
+
+    const existente = await tx.atributo.findFirst({
+      where: { nombre: { equals: nombre, mode: 'insensitive' } },
+      select: { idAtributo: true, nombre: true, tipo: true, estado: true },
+    });
+    if (existente) {
+      if (existente.estado !== EstadoGenerico.Activo) {
+        throw new ConflictException(
+          `El atributo "${existente.nombre}" está inactivo en el catálogo.`,
+        );
+      }
+      if (existente.tipo !== tipo) {
+        throw new ConflictException(
+          `El atributo "${existente.nombre}" ya existe con tipo ${existente.tipo}.`,
+        );
+      }
+      return { idAtributo: existente.idAtributo, tipo: existente.tipo };
+    }
+
+    const creado = await tx.atributo.create({
+      data: {
+        nombre,
+        tipo,
+        unidad,
+        tipoVisualizacion:
+          input.tipoVisualizacion === 'color'
+            ? TipoVisualizacionAtributo.color
+            : TipoVisualizacionAtributo.text,
+      },
+      select: { idAtributo: true, tipo: true },
+    });
+    return creado;
+  }
+
+  /**
+   * Busca o crea un valor del atributo principal dentro de la transacción de
+   * publicación. Solo se usa para valores de variante (eje principal).
+   */
+  private async resolverOCrearValorCatalogo(
+    tx: Prisma.TransactionClient,
+    idAtributo: number,
+    valor: string,
+  ): Promise<number> {
+    const texto = valor.trim();
+    if (!texto) throw new BadRequestException('El valor de variante no puede estar vacío.');
+    if (texto.length > 100) {
+      throw new BadRequestException('El valor de variante supera 100 caracteres.');
+    }
+    const existente = await tx.valorAtributo.findFirst({
+      where: {
+        idAtributo,
+        valor: { equals: texto, mode: 'insensitive' },
+      },
+      select: { idValor: true, estado: true },
+    });
+    if (existente) {
+      if (existente.estado !== EstadoGenerico.Activo) {
+        throw new ConflictException(`El valor "${texto}" está inactivo en el catálogo.`);
+      }
+      return existente.idValor;
+    }
+    const creado = await tx.valorAtributo.create({
+      data: { idAtributo, valor: texto },
+      select: { idValor: true },
+    });
+    return creado.idValor;
   }
 
   private validarReglasPresentacion(

@@ -20,6 +20,7 @@ export interface FingerprintProductData {
     name: string;
     slug: string;
     idCategoria: number | null;
+    idCategoriaPadre: number | null;
     status: ProposalStatus;
   };
   status: ProposalStatus;
@@ -183,6 +184,7 @@ export function buildFichaFingerprintData(
         name: normalizeNullableText(product.category?.name),
         slug: normalizeNullableText(product.category?.slug),
         idCategoria: product.category?.idCategoria ?? null,
+        idCategoriaPadre: product.category?.idCategoriaPadre ?? null,
         status: product.category?.status ?? 'needs_confirmation',
       },
       status: product.status,

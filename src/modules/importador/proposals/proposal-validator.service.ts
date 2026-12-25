@@ -209,13 +209,65 @@ export class ProposalValidatorService {
     const slug = this.readNullableText(raw.slug, 'product.category.slug', 150, pushError);
     const reason = this.readNullableText(raw.reason, 'product.category.reason', 500, pushError);
     const found = this.catalog.findLeafCategory(snapshot, name, slug);
+
+    let requestedParentId: number | null = null;
+    if (
+      typeof raw.idCategoriaPadre === 'number' &&
+      Number.isInteger(raw.idCategoriaPadre) &&
+      raw.idCategoriaPadre >= 1
+    ) {
+      requestedParentId = raw.idCategoriaPadre;
+    }
+    const requestedParentName = this.readNullableText(
+      raw.parentName,
+      'product.category.parentName',
+      150,
+      pushError,
+    );
+    let parent: CatalogSnapshot['categories'][number] | null = null;
+    if (!found) {
+      if (requestedParentId !== null) {
+        parent = snapshot.categories.find((item) => item.id === requestedParentId) ?? null;
+        if (parent && !parent.active) {
+          pushWarning(`La categoría padre "${parent.name}" está inactiva; elige otra.`);
+          parent = null;
+        }
+      }
+      if (!parent && requestedParentName) {
+        const parentKey = normalizeKey(requestedParentName);
+        parent =
+          snapshot.categories.find(
+            (item) =>
+              normalizeKey(item.name) === parentKey ||
+              normalizeKey(item.path) === parentKey,
+          ) ?? null;
+        if (parent && !parent.active) {
+          pushWarning(`La categoría padre "${parent.name}" está inactiva; elige otra.`);
+          parent = null;
+        }
+      }
+      if (requestedParentName && !parent && !requestedParentId) {
+        pushWarning(
+          `La categoría padre "${requestedParentName}" no existe activa; la categoría nueva quedará como raíz.`,
+        );
+      }
+    }
+
     if (!found && (name || slug)) {
-      pushWarning('La categoría sugerida no existe como categoría hoja activa; queda pendiente.');
+      pushWarning(
+        'La categoría sugerida no existe como categoría hoja activa; queda como categoría nueva pendiente de confirmación.',
+      );
     }
     return {
       name,
       slug,
       idCategoria: found?.id ?? null,
+      ...(found
+        ? {}
+        : {
+            idCategoriaPadre: parent?.id ?? null,
+            parentName: parent?.name ?? requestedParentName ?? null,
+          }),
       exists: Boolean(found),
       status: found ? 'proposed' : 'needs_confirmation',
       mergeStatus: 'new',

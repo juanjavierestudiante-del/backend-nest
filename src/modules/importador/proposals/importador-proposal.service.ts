@@ -18,6 +18,7 @@ import type {
   StructuredProposal,
 } from '../importador.types.js';
 import { FichaApprovalService } from '../approval/ficha-approval.service.js';
+import { generarSlug } from '../../../common/utils/slug.util.js';
 import {
   buildSelectedProductContextPrompt,
   buildWorkModePrompt,
@@ -46,7 +47,12 @@ const CONTRACT = {
     description: 'string|null',
     source: 'user_input|image_analysis|catalog|agent_inference',
     confidence: 'high|medium|low|unknown',
-    category: { name: 'string|null', slug: 'string|null', reason: 'string|null' },
+    category: {
+      name: 'string|null',
+      slug: 'string|null',
+      parentName: 'string|null (opcional para categoria nueva)',
+      reason: 'string|null',
+    },
     reason: 'string',
   },
   variantAxis: {
@@ -173,6 +179,8 @@ export interface ProposalUpdateCategoryInput {
   idCategoria?: number;
   name?: string;
   slug?: string;
+  idCategoriaPadre?: number | null;
+  status?: ProposalStatus;
 }
 
 export interface ProposalCreatePresentationInput {
@@ -188,6 +196,13 @@ export interface ProposalCreatePresentationInput {
 export interface ProposalCreateAttributeInput {
   idAtributo: number;
   idValor: number;
+  reason?: string;
+}
+
+export interface ProposalCreateCustomAttributeInput {
+  name: string;
+  value: ProposalValue;
+  type: 'TEXTO' | 'NUMERO' | 'BOOLEANO';
   reason?: string;
 }
 
@@ -663,6 +678,142 @@ export class ImportadorProposalService {
       .sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /**
+   * Acepta en una sola operacion todas las secciones y elementos pendientes
+   * que cumplan las reglas actuales. Los rechazados se conservan y los
+   * elementos incompletos no se aceptan; la validacion seguira mostrando
+   * cualquier bloqueo restante.
+   */
+  async acceptAll(id: string): Promise<ImportadorDraft> {
+    const catalog = await this.catalog.getFreshSnapshot();
+    return this.store.mutate(id, (draft) => {
+      const proposal = draft.structuredProposal;
+      if (!proposal) {
+        throw new NotFoundException(
+          'El borrador no tiene una propuesta estructurada para aceptar.',
+        );
+      }
+      const now = new Date().toISOString();
+
+      if (
+        proposal.product.status !== 'rejected' &&
+        (proposal.product.editedName ?? proposal.product.name ?? '').trim()
+      ) {
+        proposal.product.status = 'accepted';
+        proposal.product.mergeStatus = 'unchanged';
+        proposal.product.pendingSuggestion = null;
+      }
+
+      for (const attribute of proposal.attributes) {
+        if (attribute.status === 'rejected') continue;
+        const name = (attribute.editedName ?? attribute.name ?? '').trim();
+        const value =
+          attribute.editedValue !== null && attribute.editedValue !== undefined
+            ? attribute.editedValue
+            : attribute.value;
+        if (!name || !isNonEmptyProposalValue(value)) continue;
+        if (attribute.attributeExists) {
+          if (!attribute.attributeActive) continue;
+          if (attribute.valueExists && !attribute.valueActive) continue;
+        } else if (attribute.type === 'unknown') {
+          continue;
+        }
+        attribute.status = 'accepted';
+        attribute.mergeStatus = 'unchanged';
+        attribute.pendingSuggestion = null;
+        attribute.updatedAt = now;
+      }
+
+      const category = proposal.product.category;
+      const foundCategory = this.catalog.findLeafCategory(
+        catalog,
+        category.name,
+        category.slug,
+      );
+      const dependency = this.stateValidator.categoryDependency(proposal, catalog);
+      const dependencyOk = !dependency || dependency.satisfied;
+      if (category.status !== 'rejected' && dependencyOk) {
+        if (foundCategory) {
+          category.name = foundCategory.name;
+          category.slug = foundCategory.slug;
+          category.idCategoria = foundCategory.id;
+          category.exists = true;
+          category.status = 'accepted';
+          category.mergeStatus = 'unchanged';
+          category.pendingSuggestion = null;
+        } else if ((category.name ?? '').trim()) {
+          const nombre = category.name!.trim();
+          const parentOk =
+            category.idCategoriaPadre === undefined ||
+            category.idCategoriaPadre === null ||
+            catalog.categories.some(
+              (item) => item.id === category.idCategoriaPadre && item.active,
+            );
+          const slug = category.slug?.trim() || generarSlug(nombre);
+          if (parentOk && slug && nombre.length <= 100) {
+            category.name = nombre;
+            category.slug = slug;
+            category.idCategoria = null;
+            category.exists = false;
+            category.status = 'accepted';
+            category.mergeStatus = 'unchanged';
+            category.pendingSuggestion = null;
+          }
+        }
+      }
+
+      const axis = proposal.variantAxis;
+      const axisName = (axis.attributeName ?? '').trim();
+      const axisAttribute = axisName ? this.catalog.findAttribute(catalog, axisName) : null;
+      const activeVariants = proposal.variants.filter(
+        (variant) => variant.status !== 'rejected',
+      );
+      if (
+        axis.status !== 'rejected' &&
+        !(axis.noVariantsConfirmed && activeVariants.length > 0)
+      ) {
+        if (axis.noVariantsConfirmed) {
+          axis.status = 'accepted';
+          axis.mergeStatus = 'unchanged';
+          axis.pendingSuggestion = null;
+        } else if (axisName && (!axisAttribute || axisAttribute.active)) {
+          axis.attributeName = axisName;
+          axis.attributeExists = Boolean(axisAttribute);
+          axis.catalogAttributeId = axisAttribute?.id ?? null;
+          axis.status = 'accepted';
+          axis.mergeStatus = 'unchanged';
+          axis.pendingSuggestion = null;
+        }
+      }
+
+      for (const variant of proposal.variants) {
+        if (variant.status === 'rejected' || !variant.complete) continue;
+        variant.status = 'accepted';
+        variant.mergeStatus = 'unchanged';
+        variant.pendingSuggestion = null;
+        variant.updatedAt = now;
+      }
+
+      for (const presentation of proposal.presentations) {
+        if (presentation.status === 'rejected' || !presentation.complete) continue;
+        presentation.status = 'accepted';
+        presentation.mergeStatus = 'unchanged';
+        presentation.pendingSuggestion = null;
+        presentation.updatedAt = now;
+      }
+
+      this.stateValidator.recalculate(proposal, catalog);
+      this.syncDraftState(draft);
+      this.recordHistory(draft, {
+        action: 'accept_all',
+        section: 'all',
+        status: 'accepted',
+        detail: 'Aceptación masiva de secciones pendientes desde la página local.',
+      });
+      draft.proposalMeta.lastWarnings = proposal.validation.warnings;
+    });
+  }
+
   async updateCategory(
     id: string,
     input: ProposalUpdateCategoryInput,
@@ -673,7 +824,99 @@ export class ImportadorProposalService {
 
     return this.store.updateStructuredProposal(id, (proposal, targetDraft) => {
       const category = proposal.product.category;
+      if (
+        input.idCategoria === undefined &&
+        input.name === undefined &&
+        input.slug === undefined &&
+        input.idCategoriaPadre === undefined &&
+        input.status !== undefined
+      ) {
+        if (input.status === 'accepted') {
+          const found = this.catalog.findLeafCategory(
+            catalog,
+            category.name,
+            category.slug,
+          );
+          if (found) {
+            category.name = found.name;
+            category.slug = found.slug;
+            category.idCategoria = found.id;
+            category.exists = true;
+          } else if (category.exists === true || category.idCategoria !== null) {
+            throw new BadRequestException(
+              'La categoría debe ser una categoría hoja activa válida.',
+            );
+          } else {
+            const nombre = (category.name ?? '').trim();
+            if (!nombre) {
+              throw new BadRequestException('La categoría nueva necesita un nombre.');
+            }
+            if (nombre.length > 100) {
+              throw new BadRequestException(
+                'El nombre de la categoría supera 100 caracteres.',
+              );
+            }
+            const collides = catalog.categories.some(
+              (item) =>
+                normalizeKey(item.name) === normalizeKey(nombre) ||
+                (category.slug &&
+                  normalizeKey(item.slug) === normalizeKey(category.slug)),
+            );
+            if (collides) {
+              throw new BadRequestException(
+                'Ya existe una categoría con ese nombre o slug en el catálogo; elige otra o selecciónala.',
+              );
+            }
+            if (
+              category.idCategoriaPadre !== undefined &&
+              category.idCategoriaPadre !== null &&
+              !catalog.categories.some(
+                (item) => item.id === category.idCategoriaPadre && item.active,
+              )
+            ) {
+              throw new BadRequestException(
+                'La categoría padre seleccionada no existe o está inactiva.',
+              );
+            }
+            const slug = category.slug?.trim() || generarSlug(nombre);
+            if (!slug) {
+              throw new BadRequestException(
+                'El nombre de la categoría no permite generar un slug.',
+              );
+            }
+            category.name = nombre;
+            category.slug = slug;
+            category.idCategoria = null;
+            category.idCategoriaPadre = category.idCategoriaPadre ?? null;
+            category.exists = false;
+          }
+          const dependency = this.stateValidator.categoryDependency(proposal, catalog);
+          category.dependency = dependency;
+          if (dependency && !dependency.satisfied) {
+            throw new BadRequestException(dependency.reason);
+          }
+          category.status = 'accepted';
+        } else {
+          category.status = input.status;
+        }
+        category.mergeStatus = 'unchanged';
+        if (category.status !== 'needs_confirmation') category.pendingSuggestion = null;
+        this.stateValidator.recalculate(proposal, catalog);
+        this.syncDraftState(targetDraft);
+        this.recordHistory(targetDraft, {
+          action:
+            input.status === 'accepted'
+              ? 'category_accepted'
+              : 'category_status_updated',
+          section: 'category',
+          entityId: category.idCategoria ? String(category.idCategoria) : null,
+          status: category.status,
+          detail: `${category.name ?? category.slug ?? 'Categoría'}: ${category.status}`,
+        });
+        return;
+      }
       let found: CatalogCategorySnapshot | null = null;
+      let nueva = false;
       if (input.idCategoria !== undefined) {
         found =
           catalog.categories.find(
@@ -685,24 +928,67 @@ export class ImportadorProposalService {
           input.name?.trim() || null,
           input.slug?.trim() || null,
         );
+        if (!found) nueva = true;
       }
-      if (!found) {
+      if (!found && !nueva) {
         throw new BadRequestException(
           'La categoría seleccionada debe ser una categoría hoja activa del catálogo.',
         );
       }
-      const nextCategory: StructuredProposal['product']['category'] = {
-        name: found.name,
-        slug: found.slug,
-        idCategoria: found.id,
-        exists: true,
-        status: 'edited',
-        mergeStatus: 'unchanged',
-        reason: 'Categoría seleccionada manualmente por el usuario.',
-        dependency: null,
-        source: 'user_input',
-        pendingSuggestion: null,
-      };
+
+      let nextCategory: StructuredProposal['product']['category'];
+      if (nueva) {
+        const nombre = (input.name ?? '').trim();
+        if (!nombre) {
+          throw new BadRequestException('La categoría nueva necesita un nombre.');
+        }
+        if (nombre.length > 100) {
+          throw new BadRequestException('El nombre de la categoría supera 100 caracteres.');
+        }
+        const slug = generarSlug(nombre);
+        if (!slug) {
+          throw new BadRequestException('El nombre de la categoría no permite generar un slug.');
+        }
+        let parent: CatalogCategorySnapshot | null = null;
+        if (input.idCategoriaPadre !== undefined && input.idCategoriaPadre !== null) {
+          parent =
+            catalog.categories.find(
+              (item) => item.id === input.idCategoriaPadre && item.active,
+            ) ?? null;
+          if (!parent) {
+            throw new BadRequestException(
+              'La categoría padre seleccionada no existe o está inactiva.',
+            );
+          }
+        }
+        nextCategory = {
+          name: nombre,
+          slug,
+          idCategoria: null,
+          idCategoriaPadre: parent?.id ?? null,
+          parentName: parent?.name ?? null,
+          exists: false,
+          status: 'edited',
+          mergeStatus: 'unchanged',
+          reason: 'Categoría nueva confirmada manualmente por el usuario.',
+          dependency: null,
+          source: 'user_input',
+          pendingSuggestion: null,
+        };
+      } else {
+        nextCategory = {
+          name: found!.name,
+          slug: found!.slug,
+          idCategoria: found!.id,
+          exists: true,
+          status: 'edited',
+          mergeStatus: 'unchanged',
+          reason: 'Categoría seleccionada manualmente por el usuario.',
+          dependency: null,
+          source: 'user_input',
+          pendingSuggestion: null,
+        };
+      }
       proposal.product.category = nextCategory;
       const dependency = this.stateValidator.categoryDependency(proposal, catalog);
       nextCategory.dependency = dependency;
@@ -713,12 +999,118 @@ export class ImportadorProposalService {
       this.stateValidator.recalculate(proposal, catalog);
       this.syncDraftState(targetDraft);
       this.recordHistory(targetDraft, {
-        action: 'category_updated',
+        action: nueva ? 'category_created_proposal' : 'category_updated',
         section: 'category',
-        entityId: String(found.id),
+        entityId: found ? String(found.id) : null,
         status: nextCategory.status,
-        detail: `Categoría seleccionada manualmente: ${found.name}`,
+        detail: nueva
+          ? `Categoría nueva propuesta: ${nextCategory.name}${nextCategory.parentName ? ` (padre: ${nextCategory.parentName})` : ""}`
+          : `Categoría seleccionada manualmente: ${nextCategory.name}`,
       });
+    });
+  }
+
+  /**
+   * Agrega manualmente un atributo secundario libre. Si el nombre ya existe
+   * en el catálogo activo reutiliza ese atributo; si no, la ficha lo marca
+   * como nuevo para crearlo al publicar. Tambien acepta valores nuevos de un
+   * atributo existente.
+   */
+  async createCustomAttribute(
+    id: string,
+    input: ProposalCreateCustomAttributeInput,
+  ): Promise<ImportadorDraft> {
+    const catalog = await this.catalog.getFreshSnapshot();
+    const rawName = input.name.trim();
+    if (!rawName) throw new BadRequestException('El atributo necesita un nombre.');
+    if (rawName.length > 100) {
+      throw new BadRequestException('El nombre del atributo supera 100 caracteres.');
+    }
+    if (!['TEXTO', 'NUMERO', 'BOOLEANO'].includes(input.type)) {
+      throw new BadRequestException('El tipo debe ser TEXTO, NUMERO o BOOLEANO.');
+    }
+
+    return this.store.mutate(id, (draft) => {
+      if (!draft.structuredProposal) {
+        draft.structuredProposal = this.emptyProposal(draft);
+      }
+      const proposal = draft.structuredProposal;
+      const catalogAttribute =
+        catalog.attributes.find(
+          (attribute) => normalizeKey(attribute.name) === normalizeKey(rawName),
+        ) ?? null;
+      if (catalogAttribute && !catalogAttribute.active) {
+        throw new BadRequestException(
+          `El atributo "${catalogAttribute.name}" está inactivo en el catálogo.`,
+        );
+      }
+      const type = catalogAttribute?.type ?? input.type;
+      if (type === 'unknown') {
+        throw new BadRequestException('El atributo necesita un tipo confirmado.');
+      }
+      const parsed = parseValueForType(input.value, type);
+      if ('error' in parsed) {
+        throw new BadRequestException(`Valor inválido: ${parsed.error}`);
+      }
+      if (!isNonEmptyProposalValue(parsed.value)) {
+        throw new BadRequestException('El atributo necesita un valor confirmado.');
+      }
+      const name = catalogAttribute?.name ?? rawName;
+      const nameKey = normalizeKey(name);
+      const duplicate = proposal.attributes.find(
+        (attribute) => normalizeKey(attribute.editedName ?? attribute.name) === nameKey,
+      );
+      if (duplicate) {
+        throw new BadRequestException(
+          `El atributo "${name}" ya existe en la propuesta; edítalo en lugar de duplicarlo.`,
+        );
+      }
+      if (proposal.variantAxis.attributeName && normalizeKey(proposal.variantAxis.attributeName) === nameKey) {
+        throw new BadRequestException(
+          `El atributo "${name}" es el principal y no puede repetirse como secundario.`,
+        );
+      }
+      const catalogValue =
+        catalogAttribute && parsed.value !== null
+          ? this.catalog.findValue(catalogAttribute, parsed.value as string | number | boolean)
+          : null;
+      const now = new Date().toISOString();
+      const attribute: ProposalAttribute = {
+        id: `attr_${randomUUID()}`,
+        name,
+        value: parsed.value,
+        type,
+        status: 'edited',
+        confidence: 'high',
+        source: 'user_input',
+        reason: input.reason?.trim() || 'Atributo agregado manualmente por el usuario.',
+        existing: Boolean(catalogAttribute && catalogValue),
+        attributeExists: Boolean(catalogAttribute),
+        valueExists: Boolean(catalogValue),
+        attributeActive: Boolean(catalogAttribute?.active),
+        valueActive: Boolean(catalogValue?.active),
+        catalogAttributeId: catalogAttribute?.id ?? null,
+        catalogValueId: catalogValue?.id ?? null,
+        catalogAttributeName: catalogAttribute?.name ?? null,
+        typeMismatch: false,
+        editedName: null,
+        editedValue: null,
+        pendingSuggestion: null,
+        mergeStatus: 'new',
+        createdAt: now,
+        updatedAt: now,
+      };
+      proposal.attributes.push(attribute);
+      this.stateValidator.recalculate(proposal, catalog);
+      this.syncDraftState(draft);
+      this.recordHistory(draft, {
+        action: 'custom_attribute_created',
+        section: 'attributes',
+        entityId: attribute.id,
+        status: attribute.status,
+        detail: `Atributo manual: ${name} = ${String(parsed.value)}${catalogAttribute ? '' : ' (nuevo)'}`,
+      });
+      draft.proposalMeta.lastWarnings = proposal.validation.warnings;
     });
   }
 

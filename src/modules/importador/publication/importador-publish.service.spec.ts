@@ -394,4 +394,177 @@ describe('ImportadorPublishService', () => {
     ).rejects.toThrow(/aprobada/i);
     expect(productos.crearProductoCompleto).not.toHaveBeenCalled();
   });
+
+  it('publica atributo principal, valor de eje, atributo secundario y valor nuevos', async () => {
+    const draft = await store.create('Globo Diseño Estrellas', 'Crear globo.');
+    await store.mutate(draft.id, (target) => {
+      const proposal = completeProposal();
+      proposal.product.name = 'Globo Diseño Estrellas';
+      proposal.product.editedName = 'Globo Diseño Estrellas';
+      proposal.variantAxis = {
+        ...proposal.variantAxis,
+        attributeName: 'Diseño',
+        attributeExists: false,
+        catalogAttributeId: null,
+      };
+      proposal.attributes.push({
+        id: 'attr_new',
+        name: 'Flotante',
+        value: true,
+        type: 'BOOLEANO',
+        status: 'accepted',
+        confidence: 'high',
+        source: 'user_input',
+        reason: 'Confirmado.',
+        existing: false,
+        attributeExists: false,
+        valueExists: false,
+        attributeActive: false,
+        valueActive: false,
+        catalogAttributeId: null,
+        catalogValueId: null,
+        catalogAttributeName: null,
+        typeMismatch: false,
+        editedName: null,
+        editedValue: null,
+        pendingSuggestion: null,
+        mergeStatus: 'new',
+        createdAt: now,
+        updatedAt: now,
+      });
+      proposal.variants[0].name = 'Estrellas';
+      proposal.variants[0].differentiators = [
+        {
+          attribute: 'Diseño',
+          value: 'Estrellas',
+          attributeExists: false,
+          valueExists: false,
+          catalogAttributeId: null,
+          catalogValueId: null,
+          typeMismatch: false,
+        },
+      ];
+      target.structuredProposal = proposal;
+    });
+    await approval.approve(draft.id, adminActor, {});
+    const approved = await store.get(draft.id);
+
+    const result = await service.publish(approved.id, adminActor, {
+      confirmar: true,
+      expectedFingerprint: approved.fichaApproval.approvedFingerprint,
+      expectedRevision: approved.revision,
+      preciosPresentacion: [{ presentacionId: 'pres_1', precioUnitario: '0.5000' }],
+    });
+
+    expect(result.alreadyPublished).toBe(false);
+    expect(productos.crearProductoCompleto).toHaveBeenCalledWith({
+      idCategoria: 29,
+      idAtributoPrincipal: null,
+      atributoPrincipalNuevo: {
+        nombre: 'Diseño',
+        tipo: 'TEXTO',
+        tipoVisualizacion: 'text',
+      },
+      nombre: 'Globo Diseño Estrellas',
+      descripcionCorta: 'Globo pensil de látex multicolor.',
+      descripcion: 'Descripción del globo.',
+      destacado: false,
+      metaTitulo: null,
+      metaDescripcion: null,
+      atributos: [
+        {
+          idAtributo: 3,
+          valorTexto: 'Látex',
+          valorNumero: null,
+          valorBooleano: null,
+          orden: 0,
+        },
+        {
+          nombre: 'Flotante',
+          tipo: 'BOOLEANO',
+          valorTexto: null,
+          valorNumero: null,
+          valorBooleano: true,
+          orden: 1,
+        },
+      ],
+      variantes: [{ valor: 'Estrellas' }],
+      presentaciones: [
+        {
+          nombre: 'Pack x100',
+          unidadesReferencia: 100,
+          minimo: 100,
+          salto: 100,
+          principal: true,
+          orden: 1,
+          precioPrincipal: '0.5000',
+        },
+      ],
+    });
+  });
+
+  it('crea una categoría nueva al publicar cuando fue confirmada', async () => {
+    const draft = await store.create('Globo Categoría Nueva', 'Crear globo.');
+    await store.mutate(draft.id, (target) => {
+      const proposal = completeProposal();
+      proposal.product.name = 'Globo Categoría Nueva';
+      proposal.product.editedName = 'Globo Categoría Nueva';
+      proposal.product.category = {
+        ...proposal.product.category,
+        name: 'Categoría Nueva',
+        slug: null,
+        idCategoria: null,
+        idCategoriaPadre: null,
+        parentName: null,
+        exists: false,
+        status: 'accepted',
+        reason: 'Categoría nueva confirmada.',
+      };
+      target.structuredProposal = proposal;
+    });
+    await approval.approve(draft.id, adminActor, {});
+    const approved = await store.get(draft.id);
+
+    await service.publish(approved.id, adminActor, {
+      confirmar: true,
+      expectedRevision: approved.revision,
+      preciosPresentacion: [{ presentacionId: 'pres_1', precioUnitario: '0.5000' }],
+    });
+
+    const dto = productos.crearProductoCompleto.mock.calls[0][0];
+    expect(dto.idCategoria).toBeUndefined();
+    expect(dto.categoriaNueva).toEqual({
+      nombre: 'Categoría Nueva',
+      slug: 'categoria-nueva',
+      idCategoriaPadre: null,
+    });
+  });
+
+  it('permite un valor nuevo para un atributo secundario existente sin exigir catalogo', async () => {
+    const draft = await store.create('Globo Material Nuevo', 'Crear globo.');
+    await store.mutate(draft.id, (target) => {
+      const proposal = completeProposal();
+      proposal.product.name = 'Globo Material Nuevo';
+      proposal.product.editedName = 'Globo Material Nuevo';
+      proposal.attributes[0].name = 'Material';
+      proposal.attributes[0].value = 'Globo Metalizado';
+      proposal.attributes[0].status = 'accepted';
+      target.structuredProposal = proposal;
+    });
+    await approval.approve(draft.id, adminActor, {});
+    const approved = await store.get(draft.id);
+    await service.publish(approved.id, adminActor, {
+      confirmar: true,
+      expectedRevision: approved.revision,
+      preciosPresentacion: [{ presentacionId: 'pres_1', precioUnitario: '0.5000' }],
+    });
+    const dto = productos.crearProductoCompleto.mock.calls[0][0];
+    expect(dto.atributos[0]).toEqual({
+      idAtributo: 3,
+      valorTexto: 'Globo Metalizado',
+      valorNumero: null,
+      valorBooleano: null,
+      orden: 0,
+    });
+  });
 });

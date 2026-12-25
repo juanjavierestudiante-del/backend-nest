@@ -187,6 +187,8 @@ export interface ProposalCategorySuggestion {
   name: string | null;
   slug: string | null;
   idCategoria: number | null;
+  idCategoriaPadre?: number | null;
+  parentName?: string | null;
   reason: string | null;
 }
 
@@ -194,6 +196,9 @@ export interface ProposalCategory {
   name: string | null;
   slug: string | null;
   idCategoria: number | null;
+  /** Solo para categorias nuevas propuestas: padre activo elegido o null (raiz). */
+  idCategoriaPadre?: number | null;
+  parentName?: string | null;
   exists: boolean;
   status: ProposalStatus;
   mergeStatus: ProposalMergeStatus;

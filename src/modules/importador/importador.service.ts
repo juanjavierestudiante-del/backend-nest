@@ -50,6 +50,7 @@ import type {
   ImportadorAttributeOption,
   ImportadorCategoryOption,
   ProposalCreateAttributeInput,
+  ProposalCreateCustomAttributeInput,
   ProposalCreatePresentationInput,
   ProposalCreateVariantInput,
   ProposalUpdateAttributeInput,
@@ -137,16 +138,19 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
   async startOpenCode(): Promise<OpenCodeStatus> {
     this.assertEnabled();
+    this.assertNotExternal();
     return this.manager.start();
   }
 
   async stopOpenCode(): Promise<OpenCodeStatus> {
     this.assertEnabled();
+    this.assertNotExternal();
     return this.manager.stop();
   }
 
   async restartOpenCode(): Promise<OpenCodeStatus> {
     this.assertEnabled();
+    this.assertNotExternal();
     return this.manager.restart();
   }
 
@@ -256,6 +260,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
   async addAttachment(id: string, file: Express.Multer.File): Promise<ImportadorDraftView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     if (!file?.buffer?.length) {
       throw new BadRequestException('No se envió ninguna imagen.');
     }
@@ -275,17 +280,20 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
   async removeAttachment(id: string, attachmentId: string): Promise<ImportadorDraftView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     await this.store.removeAttachment(id, attachmentId);
     return this.withFichaState(await this.store.get(id));
   }
 
   async getAttachment(id: string, attachmentId: string): Promise<StoredAttachmentFile> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     return this.store.getAttachment(id, attachmentId);
   }
 
   async ensureSession(id: string): Promise<{ sessionId: string; rebuilt: boolean }> {
     this.assertEnabled();
+    this.assertNotExternal();
     await this.ensureReady();
     return this.ensureSessionInternal(id);
   }
@@ -342,6 +350,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     input: ExploratoryImageSearchInput,
   ): Promise<ExploratoryImageSearchView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     if (!this.exploratoryImages) {
       throw new ServiceUnavailableException(
         'La búsqueda exploratoria de imágenes no está disponible.',
@@ -355,6 +364,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     pagination: ExploratorySearchPaginationInput,
   ): Promise<ExploratorySearchListResult> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireExploratoryImages();
     return service.listSearches(draftId, pagination);
   }
@@ -364,6 +374,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     searchId: string,
   ): Promise<ExploratorySearchDetailView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireExploratoryImages();
     return service.getSearchDetail(draftId, searchId);
   }
@@ -374,6 +385,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     input: { idempotencyKey: string; maxResults?: number },
   ): Promise<ExploratorySearchRepeatView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireExploratoryImages();
     return service.repeatSearch(draftId, searchId, input);
   }
@@ -385,6 +397,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     input: { expectedRevision: number; idempotencyKey: string },
   ): Promise<ExploratorySearchDiscardView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireExploratoryImages();
     return service.discardCandidate(draftId, searchId, candidateId, input);
   }
@@ -412,6 +425,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     },
   ): Promise<CandidatePreviewView> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireImagePreviews();
     return service.requestPreview(draftId, searchId, candidateId, input);
   }
@@ -422,6 +436,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     candidateId: string,
   ): Promise<CandidatePreviewFile> {
     this.assertEnabled();
+    this.assertNoImagesInExternal();
     const service = this.requireImagePreviews();
     return service.getPreviewFile(draftId, searchId, candidateId);
   }
@@ -451,6 +466,123 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
   ): Promise<ImportadorDraftView> {
     this.assertEnabled();
     return this.withFichaState(await this.proposals.createAttribute(id, input));
+  }
+
+  async createCustomProposalAttribute(
+    id: string,
+    input: ProposalCreateCustomAttributeInput,
+  ): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.createCustomAttribute(id, input));
+  }
+
+  async acceptAllProposal(id: string): Promise<ImportadorDraftView> {
+    this.assertEnabled();
+    return this.withFichaState(await this.proposals.acceptAll(id));
+  }
+
+  /**
+   * Ingresa una propuesta generada por un agente OpenCode externo (modo
+   * IMPORTADOR_MODE=external). Reutiliza la misma validacion y merge que el
+   * flujo embebido; no abre sesiones ni inicia OpenCode.
+   */
+  async ingestExternalProposal(
+    id: string,
+    input: {
+      text: string;
+      scope?: ProposalRegenerationScope;
+      expectedRevision?: number;
+      instruction?: string;
+    },
+  ): Promise<{ draft: ImportadorDraftView; warnings: string[]; messageId: string }> {
+    this.assertEnabled();
+    if (!this.isExternalMode()) {
+      throw new ConflictException(
+        'La ingesta de propuestas externas solo está disponible con IMPORTADOR_MODE=external.',
+      );
+    }
+    const scope = input.scope ?? 'all';
+    const messageId = `msg_${randomUUID()}`;
+    const prepared = await this.proposals.prepareProposalResponse(
+      input.text,
+      messageId,
+      scope,
+    );
+    if (!prepared.detected || prepared.error || !prepared.incoming) {
+      throw new BadRequestException({
+        message:
+          prepared.error ??
+          'La respuesta no contiene una propuesta estructurada válida del contrato v1.0.',
+        warnings: prepared.warnings,
+      });
+    }
+
+    const outcome = await this.store.mutateAsync(id, async (draft) => {
+      if (typeof draft.publishedProductId === 'number' && draft.publishedProductId > 0) {
+        throw new ConflictException('El borrador ya fue publicado; no acepta propuestas nuevas.');
+      }
+      if (
+        input.expectedRevision !== undefined &&
+        draft.revision !== input.expectedRevision
+      ) {
+        throw new ConflictException(
+          `El borrador cambió (revisión ${draft.revision}); recarga antes de guardar.`,
+        );
+      }
+      const ingest = this.proposals.mergePreparedProposal(draft, prepared);
+      if (ingest.error || !ingest.detected) {
+        throw new BadRequestException({
+          message: ingest.error ?? 'No se pudo ingerir la propuesta externa.',
+          warnings: ingest.warnings,
+        });
+      }
+      if (ingest.proposal) {
+        const now = new Date().toISOString();
+        draft.structuredProposal = ingest.proposal;
+        draft.proposalMeta = {
+          schemaVersion: ingest.proposal.schemaVersion,
+          lastGeneratedAt: ingest.proposal.generatedAt,
+          lastSourceMessageId: messageId,
+          lastError: null,
+          lastWarnings: ingest.warnings.slice(0, 20),
+          attempts: 0,
+        };
+        this.fichaApproval.syncApprovalAfterChange(draft);
+        this.store.appendDecisionHistory(draft, {
+          action: 'proposal_external_ingested',
+          section: scope,
+          status: 'proposed',
+          detail: input.instruction?.trim()
+            ? `Propuesta externa (${scope}): ${input.instruction.trim().slice(0, 300)}`
+            : `Propuesta externa ingestada (${scope}).`,
+        });
+        draft.messages.push({
+          id: messageId,
+          role: 'assistant',
+          text: ingest.displayText,
+          createdAt: now,
+          attachmentIds: [],
+          runId: messageId,
+        });
+        draft.proposals.push({
+          id: `prop_${randomUUID()}`,
+          text: ingest.displayText,
+          createdAt: now,
+        });
+        if (draft.proposals.length > 50) draft.proposals = draft.proposals.slice(-50);
+        draft.status = 'idle';
+        draft.activeRunId = null;
+        draft.lastError = null;
+        draft.sessionRebuilt = false;
+      }
+      return { changed: true, result: { warnings: ingest.warnings } };
+    });
+
+    return {
+      draft: await this.withFichaState(outcome.draft),
+      warnings: outcome.result.warnings,
+      messageId,
+    };
   }
 
   async updateProposalProduct(
@@ -569,6 +701,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
     instruction?: string;
   }): Promise<{ runId: string; draft: ImportadorDraftView }> {
     this.assertEnabled();
+    this.assertNotExternal();
     await this.ensureReady();
 
     const draft = await this.store.get(input.draftId);
@@ -636,6 +769,7 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
 
   async cancel(id: string): Promise<{ status: 'cancelled' }> {
     this.assertEnabled();
+    this.assertNotExternal();
     const draft = await this.store.get(id);
     const run = draft.activeRunId ? this.runs.get(draft.activeRunId) : null;
     if (!run || run.status !== 'running') {
@@ -940,6 +1074,29 @@ export class ImportadorService implements OnApplicationBootstrap, OnModuleDestro
   private assertEnabled(): void {
     if (!this.manager.isEnabled()) {
       throw new ServiceUnavailableException('El importador está deshabilitado.');
+    }
+  }
+
+  private isExternalMode(): boolean {
+    return (
+      typeof this.manager.isExternalMode === 'function' &&
+      this.manager.isExternalMode()
+    );
+  }
+
+  private assertNotExternal(): void {
+    if (this.isExternalMode()) {
+      throw new ConflictException(
+        'El importador está en modo externo: la conversación se realiza en OpenCode con importador-productos-plus.',
+      );
+    }
+  }
+
+  private assertNoImagesInExternal(): void {
+    if (this.isExternalMode()) {
+      throw new ConflictException(
+        'El importador de productos en modo externo no gestiona imágenes. Usa el chat de OpenCode solo para observarlas y el importador de imágenes para publicarlas.',
+      );
     }
   }
 }

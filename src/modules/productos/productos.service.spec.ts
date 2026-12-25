@@ -41,15 +41,21 @@ function makePrisma() {
     },
     valorAtributo: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      create: jest.fn(),
     },
     marca: {
       findUnique: jest.fn(),
     },
     categoria: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      create: jest.fn(),
     },
     atributo: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      create: jest.fn(),
     },
     $queryRaw: jest.fn(),
   };
@@ -1940,5 +1946,221 @@ describe('ProductosService', () => {
       ).rejects.toThrow(BadRequestException);
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('ProductosService.crearProductoCompleto con catalogo nuevo', () => {
+  it('crea atributo principal, valor de eje y atributo secundario en la misma transaccion', async () => {
+    const prisma = makePrisma();
+    const tx = prisma.tx;
+    tx.categoria.findUnique.mockResolvedValue({
+      idCategoria: 3,
+      estado: EstadoGenerico.Activo,
+      subcategorias: [],
+    });
+    tx.atributo.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+    tx.atributo.create
+      .mockResolvedValueOnce({ idAtributo: 50, tipo: TipoAtributo.TEXTO })
+      .mockResolvedValueOnce({ idAtributo: 51, tipo: TipoAtributo.BOOLEANO });
+    tx.atributo.findUnique.mockResolvedValue({
+      idAtributo: 50,
+      estado: EstadoGenerico.Activo,
+    });
+    tx.producto.create.mockResolvedValue({ idProducto: 1 });
+    tx.producto.findUniqueOrThrow.mockResolvedValue({
+      idProducto: 1,
+      idAtributoPrincipal: 50,
+      idListaPrincipal: 10,
+    });
+    tx.valorAtributo.findFirst.mockResolvedValue(null);
+    tx.valorAtributo.create.mockResolvedValue({ idValor: 70 });
+    tx.valorAtributo.findUnique.mockResolvedValue({
+      idValor: 70,
+      idAtributo: 50,
+      estado: EstadoGenerico.Activo,
+    });
+    tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+    tx.presentacion.create.mockResolvedValue({ idPresentacion: 90 });
+    tx.precioPresentacion.create.mockResolvedValue({ idPrecio: 91 });
+    tx.producto.update.mockResolvedValue({
+      idProducto: 1,
+      idCategoria: 3,
+      idAtributoPrincipal: 50,
+      idListaPrincipal: 10,
+      nombre: 'Globo Estrella',
+      slug: 'globo-estrella',
+      descripcionCorta: null,
+      descripcion: null,
+      destacado: false,
+      rating: null,
+      metaTitulo: null,
+      metaDescripcion: null,
+      estado: EstadoProducto.Activo,
+      motivoDesactivacion: null,
+      idUsuarioDesactivo: null,
+      fechaDesactivacion: null,
+      fechaRegistro: new Date(),
+      fechaActualizacion: new Date(),
+      fechaPublicacion: new Date(),
+      categoria: { idCategoria: 3, nombre: 'Cat', slug: 'cat' },
+      atributoPrincipal: {
+        idAtributo: 50,
+        nombre: 'Diseño',
+        tipo: TipoAtributo.TEXTO,
+        tipoVisualizacion: 'text',
+      },
+    });
+
+    const service = makeService(prisma);
+    const resultado = await service.crearProductoCompleto({
+      idCategoria: 3,
+      atributoPrincipalNuevo: { nombre: 'Diseño', tipo: 'TEXTO' },
+      nombre: 'Globo Estrella',
+      atributos: [
+        {
+          nombre: 'Flotante',
+          tipo: 'BOOLEANO',
+          valorBooleano: true,
+          valorTexto: null,
+          valorNumero: null,
+          orden: 0,
+        },
+      ],
+      variantes: [{ valor: 'Estrellas' }],
+      presentaciones: [
+        {
+          nombre: 'Unidad',
+          unidadesReferencia: 1,
+          minimo: 1,
+          salto: 1,
+          principal: true,
+          orden: 0,
+          precioPrincipal: '1.5000',
+        },
+      ],
+    });
+
+    expect(resultado.idProducto).toBe(1);
+    expect(tx.atributo.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        data: expect.objectContaining({ nombre: 'Diseño', tipo: TipoAtributo.TEXTO }),
+      }),
+    );
+    expect(tx.atributo.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({ nombre: 'Flotante', tipo: TipoAtributo.BOOLEANO }),
+      }),
+    );
+    expect(tx.producto.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ idAtributoPrincipal: 50 }),
+      }),
+    );
+    expect(tx.valorAtributo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { idAtributo: 50, valor: 'Estrellas' },
+      }),
+    );
+    expect(tx.productoAtributo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          idProducto: 1,
+          idAtributo: 51,
+          valorBooleano: true,
+        }),
+      }),
+    );
+    expect(tx.productoVariante.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ idProducto: 1, idValor: 70 }),
+      }),
+    );
+  });
+
+  it('crea la categoría nueva y el producto en la misma transaccion', async () => {
+    const prisma = makePrisma();
+    const tx = prisma.tx;
+    tx.categoria.findFirst.mockResolvedValue(null);
+    tx.categoria.create.mockResolvedValue({ idCategoria: 60 });
+    tx.categoria.findUnique.mockResolvedValue({
+      idCategoria: 60,
+      estado: EstadoGenerico.Activo,
+      subcategorias: [],
+    });
+    tx.producto.create.mockResolvedValue({ idProducto: 2 });
+    tx.producto.findUniqueOrThrow.mockResolvedValue({
+      idProducto: 2,
+      idAtributoPrincipal: null,
+      idListaPrincipal: 10,
+    });
+    tx.listaPrecio.findFirst.mockResolvedValue({ estado: EstadoGenerico.Activo });
+    tx.presentacion.create.mockResolvedValue({ idPresentacion: 91 });
+    tx.precioPresentacion.create.mockResolvedValue({ idPrecio: 92 });
+    tx.producto.update.mockResolvedValue({
+      idProducto: 2,
+      idCategoria: 60,
+      idAtributoPrincipal: null,
+      idListaPrincipal: 10,
+      nombre: 'Producto Categoria Nueva',
+      slug: 'producto-categoria-nueva',
+      descripcionCorta: null,
+      descripcion: null,
+      destacado: false,
+      rating: null,
+      metaTitulo: null,
+      metaDescripcion: null,
+      estado: EstadoProducto.Activo,
+      motivoDesactivacion: null,
+      idUsuarioDesactivo: null,
+      fechaDesactivacion: null,
+      fechaRegistro: new Date(),
+      fechaActualizacion: new Date(),
+      fechaPublicacion: new Date(),
+      categoria: { idCategoria: 60, nombre: 'Categoría Nueva', slug: 'categoria-nueva' },
+      atributoPrincipal: null,
+    });
+
+    const service = makeService(prisma);
+    const resultado = await service.crearProductoCompleto({
+      categoriaNueva: {
+        nombre: 'Categoría Nueva',
+        slug: 'categoria-nueva',
+        idCategoriaPadre: null,
+      },
+      nombre: 'Producto Categoria Nueva',
+      atributos: [],
+      variantes: [],
+      presentaciones: [
+        {
+          nombre: 'Unidad',
+          unidadesReferencia: 1,
+          minimo: 1,
+          salto: 1,
+          principal: true,
+          orden: 0,
+          precioPrincipal: '1.0000',
+        },
+      ],
+    });
+
+    expect(resultado.idProducto).toBe(2);
+    expect(tx.categoria.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          nombre: 'Categoría Nueva',
+          slug: 'categoria-nueva',
+          idCategoriaPadre: null,
+        }),
+      }),
+    );
+    expect(tx.producto.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ idCategoria: 60 }),
+      }),
+    );
   });
 });

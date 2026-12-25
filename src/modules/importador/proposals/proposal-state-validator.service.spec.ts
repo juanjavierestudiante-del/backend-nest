@@ -159,3 +159,32 @@ describe('ProposalStateValidatorService', () => {
     expect(value.product.category.dependency).toBeNull();
   });
 });
+
+describe('ProposalStateValidatorService dependencia con valor compuesto', () => {
+  it('considera satisfecha Material = Papel Kraft para una categoría de Bolsas de Papel', () => {
+    const catalogo = structuredClone(snapshot);
+    catalogo.attributes[0].values.push({ id: 33, value: 'Papel', active: true });
+    const value = proposal();
+    value.product.category = {
+      ...value.product.category,
+      name: 'Bolsas de Papel',
+      slug: 'bolsas-de-papel',
+      idCategoria: null,
+      exists: false,
+      status: 'accepted',
+    };
+    value.attributes[0].value = 'Papel Kraft';
+    value.attributes[0].status = 'accepted';
+    value.attributes[0].attributeExists = true;
+    value.attributes[0].valueExists = false;
+
+    const service = new ProposalStateValidatorService({
+      getSnapshot: async () => catalogo,
+      getFreshSnapshot: async () => catalogo,
+    } as never);
+    service.recalculate(value, catalogo);
+
+    expect(value.product.category.dependency?.expectedValue).toBe('Papel');
+    expect(value.product.category.dependency?.satisfied).toBe(true);
+  });
+});

@@ -155,6 +155,14 @@ export class EnvironmentVariables {
   @IsString()
   IMPORTADOR_DATA_DIR?: string;
 
+  /**
+   * internal: NestJS inicia y conversa con su propio OpenCode (flujo anterior).
+   * external: la conversacion vive en OpenCode y solo se ingieren propuestas.
+   */
+  @IsOptional()
+  @IsIn(['internal', 'external'])
+  IMPORTADOR_MODE?: 'internal' | 'external';
+
   @IsOptional()
   @IsString()
   OPENCODE_BASE_URL?: string;

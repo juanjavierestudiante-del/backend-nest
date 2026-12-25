@@ -9,10 +9,13 @@ import type { AuthUser } from '../../../common/decorators/current-user.decorator
 import { ProductosService } from '../../productos/productos.service.js';
 import type {
   CrearProductoCompletoAtributo,
+  CrearProductoCompletoAtributoPrincipalNuevo,
+  CrearProductoCompletoCategoriaNueva,
   CrearProductoCompletoDto,
   CrearProductoCompletoPresentacion,
   CrearProductoCompletoVariante,
 } from '../../productos/productos.service.js';
+import { generarSlug } from '../../../common/utils/slug.util.js';
 import type { ProductoAdminDto } from '../../productos/dto/producto.dto.js';
 import { FichaApprovalService } from '../approval/ficha-approval.service.js';
 import { ImportadorDraftStore } from '../drafts/importador-draft.store.js';
@@ -226,42 +229,88 @@ export class ImportadorPublishService {
     }
 
     const category = product.category;
-    if (!category.exists || category.idCategoria === null) {
-      throw new BadRequestException(
-        'Selecciona y confirma una categoría hoja activa antes de publicar.',
-      );
-    }
-    const catalogCategory = catalog.categories.find(
-      (item) => item.id === category.idCategoria && item.active && item.leaf,
-    );
-    if (!catalogCategory) {
-      throw new BadRequestException(
-        `La categoría "${category.name ?? category.slug ?? category.idCategoria}" no es una categoría hoja activa del catálogo.`,
-      );
+    let catalogCategory: CatalogSnapshot['categories'][number] | null = null;
+    let categoriaNueva: CrearProductoCompletoCategoriaNueva | null = null;
+    if (category.exists && category.idCategoria !== null) {
+      catalogCategory =
+        catalog.categories.find(
+          (item) => item.id === category.idCategoria && item.active && item.leaf,
+        ) ?? null;
+      if (!catalogCategory) {
+        throw new BadRequestException(
+          `La categoría "${category.name ?? category.slug ?? category.idCategoria}" no es una categoría hoja activa del catálogo.`,
+        );
+      }
+    } else {
+      const nombreCategoria = (category.name ?? '').trim();
+      if (!nombreCategoria) {
+        throw new BadRequestException(
+          'La categoría nueva necesita un nombre para publicar.',
+        );
+      }
+      if (nombreCategoria.length > 100) {
+        throw new BadRequestException(
+          'El nombre de la categoría supera 100 caracteres.',
+        );
+      }
+      const slugCategoria = category.slug?.trim() || generarSlug(nombreCategoria);
+      if (!slugCategoria) {
+        throw new BadRequestException(
+          'El nombre de la categoría no permite generar un slug válido.',
+        );
+      }
+      let idCategoriaPadre: number | null = category.idCategoriaPadre ?? null;
+      if (idCategoriaPadre !== null) {
+        const parent = catalog.categories.find(
+          (item) => item.id === idCategoriaPadre && item.active,
+        );
+        if (!parent) {
+          throw new BadRequestException(
+            'La categoría padre seleccionada no existe o está inactiva.',
+          );
+        }
+        idCategoriaPadre = parent.id;
+      }
+      categoriaNueva = {
+        nombre: nombreCategoria,
+        slug: slugCategoria,
+        idCategoriaPadre,
+      };
     }
 
     const activeVariants = proposal.variants.filter((variant) => variant.status !== 'rejected');
     const noVariants = proposal.variantAxis.noVariantsConfirmed === true;
+    const axisName = (proposal.variantAxis.attributeName ?? '').trim();
+    const principalCatalogAttribute =
+      axisName
+        ? catalog.attributes.find(
+            (attribute) => normalizeKey(attribute.name) === normalizeKey(axisName),
+          ) ?? null
+        : null;
     let principalAttribute: CatalogAttributeSnapshot | null = null;
+    let principalNuevo: CrearProductoCompletoAtributoPrincipalNuevo | null = null;
     if (activeVariants.length > 0) {
       if (noVariants) {
         throw new BadRequestException(
           'La ficha confirmó producto sin variantes pero aún tiene variantes activas.',
         );
       }
-      const axisName = (proposal.variantAxis.attributeName ?? '').trim();
       if (!axisName) {
         throw new BadRequestException('La ficha no tiene atributo principal definido.');
       }
-      principalAttribute =
-        catalog.attributes.find(
-          (attribute) =>
-            attribute.active && normalizeKey(attribute.name) === normalizeKey(axisName),
-        ) ?? null;
-      if (!principalAttribute) {
+      if (principalCatalogAttribute && !principalCatalogAttribute.active) {
         throw new BadRequestException(
-          `El atributo principal "${axisName}" no existe activo en el catálogo.`,
+          `El atributo principal "${axisName}" está inactivo en el catálogo.`,
         );
+      }
+      if (principalCatalogAttribute) {
+        principalAttribute = principalCatalogAttribute;
+      } else {
+        principalNuevo = {
+          nombre: axisName,
+          tipo: inferAxisType(axisName, activeVariants),
+          tipoVisualizacion: 'text',
+        };
       }
     } else if (!noVariants) {
       throw new BadRequestException(
@@ -270,30 +319,33 @@ export class ImportadorPublishService {
     }
 
     const attributes: CrearProductoCompletoAtributo[] = [];
-    const seenAttributes = new Set<number>();
+    const seenAttributes = new Set<string>();
     for (const attribute of proposal.attributes) {
       if (attribute.status === 'rejected') continue;
       const name = (attribute.editedName ?? attribute.name ?? '').trim();
       if (!name) throw new BadRequestException('Hay un atributo sin nombre en la ficha.');
+      const nameKey = normalizeKey(name);
       const catalogAttribute =
-        catalog.attributes.find(
-          (item) =>
-            item.active && normalizeKey(item.name) === normalizeKey(name),
-        ) ?? null;
-      if (!catalogAttribute) {
+        catalog.attributes.find((item) => normalizeKey(item.name) === nameKey) ?? null;
+      if (catalogAttribute && !catalogAttribute.active) {
         throw new BadRequestException(
-          `El atributo "${name}" no existe activo en el catálogo; corrígelo o recházalo antes de publicar.`,
+          `El atributo "${name}" está inactivo en el catálogo; no se reactiva automáticamente.`,
         );
       }
-      if (principalAttribute && catalogAttribute.id === principalAttribute.id) {
+      if (principalAttribute && catalogAttribute && catalogAttribute.id === principalAttribute.id) {
         throw new BadRequestException(
           `El atributo "${name}" es el principal y no puede repetirse como secundario.`,
         );
       }
-      if (seenAttributes.has(catalogAttribute.id)) {
+      if (axisName && nameKey === normalizeKey(axisName)) {
+        throw new BadRequestException(
+          `El atributo "${name}" es el principal y no puede repetirse como secundario.`,
+        );
+      }
+      if (seenAttributes.has(nameKey)) {
         throw new BadRequestException(`El atributo "${name}" está duplicado en la ficha.`);
       }
-      seenAttributes.add(catalogAttribute.id);
+      seenAttributes.add(nameKey);
       const value =
         attribute.editedValue !== null && attribute.editedValue !== undefined
           ? attribute.editedValue
@@ -301,22 +353,32 @@ export class ImportadorPublishService {
       if (!isNonEmptyProposalValue(value)) {
         throw new BadRequestException(`El atributo "${name}" no tiene un valor confirmado.`);
       }
-      const catalogValue = this.catalog.findValue(catalogAttribute, value as string | number | boolean);
-      if (!catalogValue || !catalogValue.active) {
-        throw new BadRequestException(
-          `El valor "${String(value)}" no existe activo para "${name}"; corrígelo antes de publicar.`,
-        );
+      if (catalogAttribute) {
+        attributes.push({
+          idAtributo: catalogAttribute.id,
+          ...mapAttributeValue(catalogAttribute.type, value),
+          orden: attributes.length,
+        });
+      } else {
+        const type = attribute.type;
+        if (type !== 'TEXTO' && type !== 'NUMERO' && type !== 'BOOLEANO') {
+          throw new BadRequestException(
+            `El atributo nuevo "${name}" necesita un tipo confirmado (TEXTO, NUMERO o BOOLEANO).`,
+          );
+        }
+        attributes.push({
+          nombre: name,
+          tipo: type,
+          ...mapAttributeValue(type, value),
+          orden: attributes.length,
+        });
       }
-      attributes.push({
-        idAtributo: catalogAttribute.id,
-        ...mapAttributeValue(catalogAttribute.type, value),
-        orden: attributes.length,
-      });
     }
 
     const variants: CrearProductoCompletoVariante[] = [];
-    if (principalAttribute) {
+    if (activeVariants.length > 0) {
       const seenValues = new Set<number>();
+      const seenNewValues = new Set<string>();
       for (const variant of activeVariants) {
         if (variant.status !== 'accepted' && variant.status !== 'edited') {
           throw new BadRequestException(
@@ -325,29 +387,45 @@ export class ImportadorPublishService {
         }
         const diffs = variant.editedDifferentiators ?? variant.differentiators;
         const axisDiff = diffs.find(
-          (diff) => normalizeKey(diff.attribute) === normalizeKey(principalAttribute.name),
+          (diff) => normalizeKey(diff.attribute) === normalizeKey(axisName),
         );
         if (!axisDiff || !isNonEmptyProposalValue(axisDiff.value)) {
           throw new BadRequestException(
-            `La variante "${variant.editedName ?? variant.name}" no tiene valor para "${principalAttribute.name}".`,
+            `La variante "${variant.editedName ?? variant.name}" no tiene valor para "${axisName}".`,
           );
         }
-        const catalogValue = this.catalog.findValue(
-          principalAttribute,
-          axisDiff.value as string | number | boolean,
-        );
-        if (!catalogValue || !catalogValue.active) {
-          throw new BadRequestException(
-            `El valor "${String(axisDiff.value)}" de la variante "${variant.editedName ?? variant.name}" no existe activo en el catálogo.`,
-          );
+        const axisValue = axisDiff.value as string | number | boolean;
+        const catalogValue = principalAttribute
+          ? this.catalog.findValue(principalAttribute, axisValue)
+          : null;
+        if (catalogValue) {
+          if (!catalogValue.active) {
+            throw new BadRequestException(
+              `El valor "${String(axisDiff.value)}" de la variante "${variant.editedName ?? variant.name}" está inactivo en el catálogo.`,
+            );
+          }
+          if (seenValues.has(catalogValue.id)) {
+            throw new BadRequestException(
+              `La variante "${variant.editedName ?? variant.name}" está repetida.`,
+            );
+          }
+          seenValues.add(catalogValue.id);
+          variants.push({ idValor: catalogValue.id });
+        } else {
+          const valueKey = normalizeKey(String(axisDiff.value));
+          if (!valueKey) {
+            throw new BadRequestException(
+              `La variante "${variant.editedName ?? variant.name}" no tiene un valor de eje válido.`,
+            );
+          }
+          if (seenNewValues.has(valueKey)) {
+            throw new BadRequestException(
+              `La variante "${variant.editedName ?? variant.name}" está repetida.`,
+            );
+          }
+          seenNewValues.add(valueKey);
+          variants.push({ valor: String(axisDiff.value).trim() });
         }
-        if (seenValues.has(catalogValue.id)) {
-          throw new BadRequestException(
-            `La variante "${variant.editedName ?? variant.name}" está repetida.`,
-          );
-        }
-        seenValues.add(catalogValue.id);
-        variants.push({ idValor: catalogValue.id });
       }
     }
 
@@ -416,8 +494,11 @@ export class ImportadorPublishService {
     }
 
     return {
-      idCategoria: catalogCategory.id,
+      ...(catalogCategory
+        ? { idCategoria: catalogCategory.id }
+        : { categoriaNueva }),
       idAtributoPrincipal: principalAttribute?.id ?? null,
+      ...(principalNuevo ? { atributoPrincipalNuevo: principalNuevo } : {}),
       nombre,
       descripcionCorta: shortDescription,
       descripcion: description,
@@ -429,4 +510,38 @@ export class ImportadorPublishService {
       presentaciones: presentations,
     };
   }
+}
+
+function inferAxisType(
+  axisName: string,
+  activeVariants: StructuredProposal['variants'],
+): 'TEXTO' | 'NUMERO' | 'BOOLEANO' {
+  // Regla fija del catálogo: Material y Tamaño son TEXTO.
+  const axisKey = normalizeKey(axisName);
+  if (axisKey === 'material' || axisKey === 'tamano') return 'TEXTO';
+
+  const values: Array<string | number | boolean> = [];
+  for (const variant of activeVariants) {
+    const diffs = variant.editedDifferentiators ?? variant.differentiators;
+    const axisDiff = diffs.find(
+      (diff) => normalizeKey(diff.attribute) === axisKey,
+    );
+    if (axisDiff && isNonEmptyProposalValue(axisDiff.value)) {
+      values.push(axisDiff.value as string | number | boolean);
+    }
+  }
+  if (values.length === 0) return 'TEXTO';
+  if (
+    values.every(
+      (value) =>
+        typeof value === 'number' ||
+        (typeof value === 'string' &&
+          value.trim() !== '' &&
+          Number.isFinite(Number(value.replace(',', '.')))),
+    )
+  ) {
+    return 'NUMERO';
+  }
+  if (values.every((value) => typeof value === 'boolean')) return 'BOOLEANO';
+  return 'TEXTO';
 }

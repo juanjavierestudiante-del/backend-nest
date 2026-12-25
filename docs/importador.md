@@ -648,6 +648,36 @@ Si la respuesta no valida, el chat no muestra JSON crudo y aparece un error con
 **Pedir corrección**. Aceptar o editar nunca escribe en Neon ni crea atributos,
 valores, SKU, precios o stock: solo guarda la decisión en el borrador.
 
+## Modo externo (`IMPORTADOR_MODE=external`)
+
+Con `IMPORTADOR_MODE=external` el backend no inicia OpenCode propio y rechaza
+el chat antiguo (`opencode/*`, `messages`, `proposals/generate|retry`, sesión y
+cancelar), además de bloquear adjuntos y búsqueda/preview de imágenes del
+importador. Los borradores, ediciones de propuesta, aprobación y publicación
+siguen disponibles. La conversación se realiza en OpenCode con el workspace
+hermano `importador-productos-plus/`, que usa:
+
+- `POST /admin/importador/drafts/:id/proposals/external`: ingiere una propuesta
+  v1.0 generada fuera del backend, reutilizando validación y merge existentes.
+- `POST /admin/importador/drafts/:id/proposals/attributes/custom`: agrega un
+  atributo secundario libre para revisión humana.
+- `PATCH /admin/importador/drafts/:id/proposals/category` acepta también una
+  categoría nueva (`name`, `idCategoriaPadre` opcional); queda como nueva y se
+  crea al publicar tras la confirmación humana.
+- `POST /admin/importador/drafts/:id/accept-all`: acepta en una operación las
+  secciones y elementos válidos pendientes; conserva rechazados e incompletos.
+- `POST /admin/importador/drafts/:id/publish`: además de lo existente, crea en
+  la misma transacción la categoría nueva (validando padre, slug y unicidad),
+  atributos principales/secundarios nuevos y valores de eje nuevos; los valores
+  de atributos secundarios se guardan directos en `ProductoAtributo`. Los
+  atributos, valores o categorías inactivos no se reactivan y un fallo revierte
+  todo. No requiere migraciones de base de datos.
+
+El servidor local de `importador-productos-plus` escucha en
+`http://127.0.0.1:3211` y nunca expone las credenciales del backend al
+navegador. Las imágenes de producto y variantes siguen siendo responsabilidad
+de `importador-imagenes-plus`.
+
 ## Pruebas
 
 ```bash

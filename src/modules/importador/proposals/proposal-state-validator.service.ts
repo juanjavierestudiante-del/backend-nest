@@ -30,6 +30,11 @@ export function computeCategoryDependency(
     });
   if (!matched) return null;
 
+  const matchedWords = normalizeKey(matched.value)
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3 && categoryWords.has(word));
+  if (matchedWords.length === 0) return null;
+
   const attribute = proposal.attributes.find(
     (item) =>
       item.catalogAttributeId === material.id ||
@@ -40,11 +45,17 @@ export function computeCategoryDependency(
       ? attribute.editedValue
       : attribute.value
     : null;
+  const valueTokens = new Set(
+    normalizeKey(String(value ?? ''))
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean),
+  );
   const confirmed =
     Boolean(attribute) &&
     (attribute?.status === 'accepted' || attribute?.status === 'edited') &&
     isNonEmptyProposalValue(value) &&
-    normalizeKey(String(value)) === normalizeKey(matched.value);
+    (normalizeKey(String(value)) === normalizeKey(matched.value) ||
+      matchedWords.some((word) => valueTokens.has(word)));
 
   return {
     attributeName: material.name,

@@ -202,6 +202,10 @@ export class ProposalMergeService {
         name: incoming.name,
         slug: incoming.slug,
         idCategoria: incoming.idCategoria,
+        ...(incoming.idCategoriaPadre !== undefined
+          ? { idCategoriaPadre: incoming.idCategoriaPadre }
+          : {}),
+        ...(incoming.parentName !== undefined ? { parentName: incoming.parentName } : {}),
         reason: incoming.reason,
       },
     };
@@ -500,7 +504,8 @@ export class ProposalMergeService {
   ): boolean {
     return (
       normalizeKey(a.name ?? '') === normalizeKey(b.name ?? '') &&
-      normalizeKey(a.slug ?? '') === normalizeKey(b.slug ?? '')
+      normalizeKey(a.slug ?? '') === normalizeKey(b.slug ?? '') &&
+      (a.idCategoriaPadre ?? null) === (b.idCategoriaPadre ?? null)
     );
   }
 
@@ -514,7 +519,8 @@ export class ProposalMergeService {
       normalizeKey(a.editedDescription ?? a.description ?? '') ===
         normalizeKey(b.editedDescription ?? b.description ?? '') &&
       normalizeKey(a.category.name ?? '') === normalizeKey(b.category.name ?? '') &&
-      normalizeKey(a.category.slug ?? '') === normalizeKey(b.category.slug ?? '')
+      normalizeKey(a.category.slug ?? '') === normalizeKey(b.category.slug ?? '') &&
+      (a.category.idCategoriaPadre ?? null) === (b.category.idCategoriaPadre ?? null)
     );
   }
 

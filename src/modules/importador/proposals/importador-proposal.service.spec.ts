@@ -992,3 +992,163 @@ describe('ImportadorProposalService.buildGenerationPrompt parcial', () => {
     ).rejects.toThrow(/inválida/);
   });
 });
+
+describe('ImportadorProposalService.createCustomAttribute', () => {
+  it('agrega un atributo secundario nuevo marcado como no existente y confirmado', async () => {
+    const draftConPropuesta: ImportadorDraft = {
+      ...draft,
+      structuredProposal: null,
+      decisionHistory: [],
+    };
+    const storeStub = {
+      async mutate(_id: string, fn: (target: ImportadorDraft) => void) {
+        fn(draftConPropuesta);
+        return draftConPropuesta;
+      },
+      appendDecisionHistory(target: ImportadorDraft, entry: Record<string, unknown>) {
+        (target.decisionHistory as unknown[]).push({ id: 'h1', at: new Date().toISOString(), ...entry });
+      },
+    } as unknown as ImportadorDraftStore;
+    const service = new ImportadorProposalService(
+      storeStub,
+      catalogStub,
+      new ProposalValidatorService(catalogStub),
+      new ProposalMergeService(),
+      new ProposalStateValidatorService(catalogStub),
+    );
+    await service.createCustomAttribute('imp_test', {
+      name: 'Flotante',
+      value: true,
+      type: 'BOOLEANO',
+      reason: 'Dato del proveedor',
+    });
+    const attribute = draftConPropuesta.structuredProposal?.attributes[0];
+    expect(attribute?.name).toBe('Flotante');
+    expect(attribute?.value).toBe(true);
+    expect(attribute?.type).toBe('BOOLEANO');
+    expect(attribute?.attributeExists).toBe(false);
+    expect(attribute?.status).toBe('edited');
+  });
+
+  it('reutiliza un atributo del catálogo si el nombre ya existe', async () => {
+    const draftConPropuesta: ImportadorDraft = {
+      ...draft,
+      structuredProposal: null,
+      decisionHistory: [],
+    };
+    const storeStub = {
+      async mutate(_id: string, fn: (target: ImportadorDraft) => void) {
+        fn(draftConPropuesta);
+        return draftConPropuesta;
+      },
+      appendDecisionHistory() {},
+    } as unknown as ImportadorDraftStore;
+    const service = new ImportadorProposalService(
+      storeStub,
+      catalogStub,
+      new ProposalValidatorService(catalogStub),
+      new ProposalMergeService(),
+      new ProposalStateValidatorService(catalogStub),
+    );
+    await service.createCustomAttribute('imp_test', {
+      name: 'material',
+      value: 'Látex',
+      type: 'TEXTO',
+    });
+    const attribute = draftConPropuesta.structuredProposal?.attributes[0];
+    expect(attribute?.name).toBe('Material');
+    expect(attribute?.attributeExists).toBe(true);
+    expect(attribute?.valueExists).toBe(true);
+    expect(attribute?.catalogAttributeId).toBe(3);
+  });
+});
+
+describe('ImportadorProposalService categoría nueva y aceptar todo', () => {
+  const rawCompleto = {
+    version: '1.0',
+    product: {
+      name: 'Globo Rojo',
+      shortDescription: 'Globo rojo de látex.',
+      description: 'Globo rojo de látex para decoración de fiestas.',
+      category: { name: 'Látex Estándar', slug: 'latex-estandar', reason: 'Categoría existente.' },
+      reason: 'Datos del usuario.',
+    },
+    variantAxis: { attributeName: 'Color', reason: 'Eje.' },
+    attributes: [
+      { name: 'Material', value: 'Látex', type: 'TEXTO', status: 'proposed', confidence: 'high', source: 'user_input', reason: 'Dato del usuario.' },
+    ],
+    variants: [
+      { name: 'Rojo', differentiators: [{ attribute: 'Color', value: 'Rojo' }], reason: 'Variante.', status: 'proposed' },
+    ],
+    presentations: [
+      { name: 'Unidad', unitsReference: 1, minimum: 1, step: 1, principal: true, reason: 'Venta por unidad.', status: 'proposed' },
+    ],
+    unknowns: [],
+  };
+
+  function servicioConStore(target: ImportadorDraft) {
+    const storeStub = {
+      async get() { return target; },
+      async mutate(_id: string, fn: (d: ImportadorDraft) => void) { fn(target); return target; },
+      async updateStructuredProposal(_id: string, fn: (p: never, d: ImportadorDraft) => void) {
+        fn(target.structuredProposal as never, target);
+        return target;
+      },
+      appendDecisionHistory(d: ImportadorDraft, entry: Record<string, unknown>) {
+        (d.decisionHistory as unknown[]).push({ id: 'h1', at: new Date().toISOString(), ...entry });
+      },
+    } as unknown as ImportadorDraftStore;
+    return new ImportadorProposalService(
+      storeStub,
+      catalogStub,
+      new ProposalValidatorService(catalogStub),
+      new ProposalMergeService(),
+      new ProposalStateValidatorService(catalogStub),
+    );
+  }
+
+  it('propone una categoría nueva confirmada y le asigna slug', async () => {
+    const target: ImportadorDraft = { ...draft, structuredProposal: null, decisionHistory: [] };
+    const service = servicioConStore(target);
+    const ingested = await service.ingest(
+      target,
+      `\`\`\`json\n${JSON.stringify(rawCompleto)}\n\`\`\``,
+      'msg_1',
+    );
+    target.structuredProposal = ingested.proposal;
+    await service.updateCategory('imp_test', { name: 'Categoría Nueva', idCategoriaPadre: null });
+    const category = target.structuredProposal?.product.category;
+    expect(category?.exists).toBe(false);
+    expect(category?.idCategoria).toBeNull();
+    expect(category?.name).toBe('Categoría Nueva');
+    expect(category?.slug).toBe('categoria-nueva');
+    expect(category?.status).toBe('edited');
+  });
+
+  it('acepta todas las secciones válidas de una sola vez y conserva rechazados', async () => {
+    const target: ImportadorDraft = { ...draft, structuredProposal: null, decisionHistory: [] };
+    const service = servicioConStore(target);
+    const ingested = await service.ingest(
+      target,
+      `\`\`\`json\n${JSON.stringify(rawCompleto)}\n\`\`\``,
+      'msg_1',
+    );
+    target.structuredProposal = ingested.proposal;
+    const rejectedAttr = {
+      ...target.structuredProposal!.attributes[0],
+      id: 'attr_rechazado',
+      name: 'Material',
+      status: 'rejected' as const,
+    };
+    target.structuredProposal!.attributes.push(rejectedAttr);
+    await service.acceptAll('imp_test');
+    const p = target.structuredProposal!;
+    expect(p.product.status).toBe('accepted');
+    expect(p.product.category.status).toBe('accepted');
+    expect(p.variantAxis.status).toBe('accepted');
+    expect(p.attributes[0].status).toBe('accepted');
+    expect(p.attributes[1].status).toBe('rejected');
+    expect(p.variants[0].status).toBe('accepted');
+    expect(p.presentations[0].status).toBe('accepted');
+  });
+});
